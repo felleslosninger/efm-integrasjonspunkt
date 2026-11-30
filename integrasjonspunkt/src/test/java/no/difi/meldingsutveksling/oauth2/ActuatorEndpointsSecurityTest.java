@@ -144,6 +144,30 @@ class ActuatorEndpointsSecurityTest {
     }
 
     @Nested
+    @TestPropertySource(properties = {
+            "difi.move.feature.enable-auth=true",
+            "management.endpoints.web.base-path=/custom-manage/"
+    })
+    class WithAuthAndCustomBasePath {
+
+        @Autowired private MockMvc mvc;
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/custom-manage/health", "/custom-manage/health/liveness",
+                "/custom-manage/health/readiness", "/custom-manage/info"})
+        void openEndpointsFollowBasePath(String path) throws Exception {
+            mvc.perform(get(path)).andExpect(status().isOk());
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"/custom-manage/metrics", "/custom-manage/prometheus", "/custom-manage/loggers",
+                "/manage/health", "/manage/info"})
+        void otherPathsRequireCredentials(String path) throws Exception {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Nested
     @TestPropertySource(properties = "difi.move.feature.enable-auth=false")
     class WithoutAuth {
 
