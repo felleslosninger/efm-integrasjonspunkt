@@ -50,11 +50,23 @@ public class ResponseStatusSender {
                 try {
                     proxy.queue(sbd, si, status);
                 } catch (Exception e) {
-                    log.error("Error sending status {} ({})", status, si, e);
+                    log.error("Error sending status {} for messageId={} ({})", status, messageIdOf(sbd), si, e);
                 }
             });
         } catch (TaskRejectedException e) {
-            log.error("Could not schedule sending of status {} ({}): {}", status, si, e.getMessage());
+            log.error("Could not schedule sending of status {} for messageId={} ({}): {}",
+                status, messageIdOf(sbd), si, e.getMessage());
+        }
+    }
+
+    /**
+     * Logging must never throw: an SBD without header makes {@code getMessageId()} fail with an NPE.
+     */
+    private static String messageIdOf(StandardBusinessDocument sbd) {
+        try {
+            return sbd.getMessageId();
+        } catch (RuntimeException e) {
+            return "unknown";
         }
     }
 

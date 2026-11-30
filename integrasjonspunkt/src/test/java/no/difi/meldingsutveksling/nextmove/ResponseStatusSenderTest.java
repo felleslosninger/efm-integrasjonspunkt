@@ -61,6 +61,15 @@ class ResponseStatusSenderTest {
     }
 
     @Test
+    void failureForMessageWithHeaderIsLoggedAndNotPropagated() {
+        StandardBusinessDocument sbdWithHeader = StandardBusinessDocumentTestData.ARKIVMELDING_SBD;
+        doThrow(new IllegalStateException("queue down")).when(proxy).queue(sbdWithHeader, ServiceIdentifier.DPO, ReceiptStatus.LEVERT);
+        ResponseStatusSender sender = new ResponseStatusSender(proxy, props, new SyncTaskExecutor());
+
+        assertThatCode(() -> sender.queue(sbdWithHeader, ServiceIdentifier.DPO, ReceiptStatus.LEVERT)).doesNotThrowAnyException();
+    }
+
+    @Test
     void rejectedTaskIsLoggedAndNotPropagated() {
         TaskExecutor executor = mock(TaskExecutor.class);
         doThrow(new TaskRejectedException("shutting down")).when(executor).execute(any(Runnable.class));
