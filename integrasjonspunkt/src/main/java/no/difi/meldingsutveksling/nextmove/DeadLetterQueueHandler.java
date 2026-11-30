@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.logging.Audit;
@@ -15,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import static no.difi.meldingsutveksling.logging.MessageMarkerFactory.markerFrom;
 
+@Slf4j
 @Component
 public class DeadLetterQueueHandler {
 
@@ -49,15 +51,15 @@ public class DeadLetterQueueHandler {
         String messageId = "";
         String errorMsg = "";
 
-        // Outgoing NextMove messages. Delete before logging, so that a failure while logging does not leave the
-        // message in the database and on the DLQ for ever.
+        // Outgoing NextMove messages. The message is deleted before logging, and a failure while logging is not
+        // propagated. Otherwise the message would be left in the database, never get status FEIL, and be redelivered
+        // from the DLQ for ever.
         try {
             NextMoveOutMessage nextMoveMessage = objectMapper.readValue(message, NextMoveOutMessage.class);
-            errorMsg = "Request to receiver '%s' failed delivery over %s - Moved to DLQ".formatted(
-                    nextMoveMessage.getReceiverIdentifier(), nextMoveMessage.getServiceIdentifier());
+            errorMsg = getErrorMessage(nextMoveMessage);
             messageId = nextMoveMessage.getMessageId();
             messageService.deleteMessage(messageId);
-            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(nextMoveMessage));
+            auditError(errorMsg, nextMoveMessage);
         } catch (JacksonException e) {
             // NOOP
         }
@@ -73,5 +75,25 @@ public class DeadLetterQueueHandler {
         }
 
         conversationService.registerStatus(messageId, ReceiptStatus.FEIL, errorMsg);
+    }
+
+    /**
+     * Receiver is null for DPI print, where the address is in the business message instead of the SBD header.
+     */
+    private String getErrorMessage(NextMoveOutMessage message) {
+        if (message.getReceiverIdentifier() == null) {
+            return "Request without receiver in SBD failed delivery over %s - Moved to DLQ".formatted(
+                    message.getServiceIdentifier());
+        }
+        return "Request to receiver '%s' failed delivery over %s - Moved to DLQ".formatted(
+                message.getReceiverIdentifier(), message.getServiceIdentifier());
+    }
+
+    private void auditError(String errorMsg, NextMoveOutMessage message) {
+        try {
+            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(message));
+        } catch (RuntimeException e) {
+            log.error("Could not audit log message with id={} from DLQ: {}", message.getMessageId(), errorMsg, e);
+        }
     }
 }

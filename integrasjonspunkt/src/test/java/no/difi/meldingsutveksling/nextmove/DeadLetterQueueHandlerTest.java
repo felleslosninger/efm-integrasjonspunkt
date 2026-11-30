@@ -55,6 +55,26 @@ class DeadLetterQueueHandlerTest {
         handler.handleDlqMessage(PAYLOAD);
 
         verify(messageService).deleteMessage(MESSAGE_ID);
+        verify(conversationService).registerStatus(MESSAGE_ID, ReceiptStatus.FEIL,
+                "Request without receiver in SBD failed delivery over DPI - Moved to DLQ");
+    }
+
+    /**
+     * A failure while logging must not stop the message from being deleted and marked as failed. Otherwise the
+     * exception would make the DLQ redeliver the message over and over.
+     */
+    @Test
+    void outgoingMessageIsDeletedAndMarkedAsFailedWhenLoggingFails() {
+        NextMoveOutMessage message = mock(NextMoveOutMessage.class);
+        given(message.getMessageId()).willReturn(MESSAGE_ID);
+        // Creating the log markers fails with a NullPointerException when the service identifier is missing
+        given(message.getServiceIdentifier()).willReturn(null);
+        given(objectMapper.readValue(PAYLOAD, NextMoveOutMessage.class)).willReturn(message);
+        given(documentConverter.unmarshallFrom(PAYLOAD)).willThrow(new NextMoveRuntimeException("Not an SBD"));
+
+        handler.handleDlqMessage(PAYLOAD);
+
+        verify(messageService).deleteMessage(MESSAGE_ID);
         verify(conversationService).registerStatus(eq(MESSAGE_ID), eq(ReceiptStatus.FEIL), anyString());
     }
 }
