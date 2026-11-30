@@ -22,6 +22,10 @@ import java.util.concurrent.Executor;
 @RequiredArgsConstructor
 public class AsyncConfig implements AsyncConfigurer {
 
+    private static final int RESPONSE_STATUS_SENDER_THREADS = 2;
+    private static final int RESPONSE_STATUS_SENDER_QUEUE_CAPACITY = 10_000;
+    private static final int RESPONSE_STATUS_SENDER_SHUTDOWN_SECONDS = 10;
+
     private final TaskExecutor threadPoolTaskExecutor;
     private final IntegrasjonspunktProperties props;
 
@@ -45,6 +49,27 @@ public class AsyncConfig implements AsyncConfigurer {
         executor.setCorePoolSize(props.getDpi().getMpcConcurrency());
         executor.setMaxPoolSize(props.getDpi().getMpcConcurrency());
         executor.setQueueCapacity(0);
+
+        return executor;
+    }
+
+    /**
+     * Sends status messages (MOTTATT/LEVERT) in the background, so the caller is not held up.
+     * A fixed number of threads and a bounded queue; when the queue is full the status message
+     * is rejected and logged by {@link no.difi.meldingsutveksling.nextmove.ResponseStatusSender}.
+     */
+    @Bean
+    public ThreadPoolTaskExecutor responseStatusSenderExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(RESPONSE_STATUS_SENDER_THREADS);
+        executor.setMaxPoolSize(RESPONSE_STATUS_SENDER_THREADS);
+        executor.setQueueCapacity(RESPONSE_STATUS_SENDER_QUEUE_CAPACITY);
+        executor.setWaitForTasksToCompleteOnShutdown(true);
+        executor.setAwaitTerminationSeconds(RESPONSE_STATUS_SENDER_SHUTDOWN_SECONDS);
+        // Daemon threads, so a send that hangs (e.g. unreachable broker) cannot keep the JVM alive after shutdown
+        executor.setDaemon(true);
+        executor.setThreadNamePrefix("response-status-sender-");
+        executor.setTaskDecorator(new MdcTaskDecorator());
 
         return executor;
     }

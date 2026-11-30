@@ -79,7 +79,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <!-- Skal alltid matche versjonen til spring-boot-starter-parent over -->
         <spring-boot.version>4.2.0</spring-boot.version>
-        <efm-common.version>5.1.0</efm-common.version>
+        <efm-common.version>5.2.0</efm-common.version>
         <efm-nhn-adapter.version>DEV-SNAPSHOT</efm-nhn-adapter.version>
         <bouncycastle.version>1.87</bouncycastle.version>
     </properties>
@@ -250,14 +250,6 @@
             </dependency>
             <!-- versjonsstyring av dependencies -->
 
-            <!-- Spring Boot 4 versjonsstyrer ikkje lenger spring-retry
-                 (Spring Framework 7 har eigen retry-støtte, sjå MOVE-5115) -->
-            <dependency>
-                <groupId>org.springframework.retry</groupId>
-                <artifactId>spring-retry</artifactId>
-                <version>2.0.13</version>
-            </dependency>
-
             <!-- CVE-2026-42402 -->
             <dependency>
                 <groupId>org.apache.neethi</groupId>
@@ -413,13 +405,13 @@
             <dependency>
                 <groupId>net.javacrumbs.json-unit</groupId>
                 <artifactId>json-unit</artifactId>
-                <version>6.4.0</version>
+                <version>6.4.1</version>
                 <scope>test</scope>
             </dependency>
             <dependency>
                 <groupId>net.javacrumbs.json-unit</groupId>
                 <artifactId>json-unit-assertj</artifactId>
-                <version>6.4.0</version>
+                <version>6.4.1</version>
                 <scope>test</scope>
             </dependency>
             <dependency>
