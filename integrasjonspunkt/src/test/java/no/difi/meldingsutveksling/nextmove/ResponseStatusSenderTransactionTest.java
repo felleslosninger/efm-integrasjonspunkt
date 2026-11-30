@@ -7,6 +7,7 @@ import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionSynchronizationUtils;
@@ -36,7 +37,7 @@ class ResponseStatusSenderTransactionTest {
         IntegrasjonspunktProperties props = new IntegrasjonspunktProperties();
         props.setNextmove(new IntegrasjonspunktProperties.NextMove());
         props.getNextmove().setStatusServices(EnumSet.of(ServiceIdentifier.DPO));
-        sender = new ResponseStatusSender(proxy, props);
+        sender = new ResponseStatusSender(proxy, props, new SyncTaskExecutor());
     }
 
     @AfterEach

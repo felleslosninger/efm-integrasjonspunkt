@@ -25,6 +25,7 @@ import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfigu
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -133,7 +134,7 @@ class ResponseStatusAfterCommitIT {
 
         @Bean
         ResponseStatusSender responseStatusSender(ResponseStatusSenderProxy proxy) {
-            return new ResponseStatusSender(proxy, props());
+            return new ResponseStatusSender(proxy, props(), new SyncTaskExecutor());
         }
 
         @Bean
