@@ -49,14 +49,15 @@ public class DeadLetterQueueHandler {
         String messageId = "";
         String errorMsg = "";
 
-        // Outgoing NextMove messages
+        // Outgoing NextMove messages. Delete before logging, so that a failure while logging does not leave the
+        // message in the database and on the DLQ for ever.
         try {
             NextMoveOutMessage nextMoveMessage = objectMapper.readValue(message, NextMoveOutMessage.class);
             errorMsg = "Request to receiver '%s' failed delivery over %s - Moved to DLQ".formatted(
                     nextMoveMessage.getReceiverIdentifier(), nextMoveMessage.getServiceIdentifier());
             messageId = nextMoveMessage.getMessageId();
-            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(nextMoveMessage));
             messageService.deleteMessage(messageId);
+            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(nextMoveMessage));
         } catch (JacksonException e) {
             // NOOP
         }
