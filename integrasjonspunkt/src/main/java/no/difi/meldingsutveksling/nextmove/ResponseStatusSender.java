@@ -10,6 +10,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Slf4j
 @Component
@@ -21,10 +23,28 @@ public class ResponseStatusSender {
     @Qualifier("responseStatusSenderExecutor")
     private final TaskExecutor responseStatusSenderExecutor;
 
+    /**
+     * Sends the status to the sender of the message. When called inside a transaction, the status is
+     * sent only after that transaction commits, so a rollback never reports MOTTATT/LEVERT for a message
+     * that was not stored/removed. Without an active transaction the status is sent immediately.
+     */
     public void queue(StandardBusinessDocument sbd, ServiceIdentifier si, ReceiptStatus status) {
         if (!props.getNextmove().getStatusServices().contains(si)) {
             return;
         }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    send(sbd, si, status);
+                }
+            });
+        } else {
+            send(sbd, si, status);
+        }
+    }
+
+    private void send(StandardBusinessDocument sbd, ServiceIdentifier si, ReceiptStatus status) {
         try {
             responseStatusSenderExecutor.execute(() -> {
                 try {
