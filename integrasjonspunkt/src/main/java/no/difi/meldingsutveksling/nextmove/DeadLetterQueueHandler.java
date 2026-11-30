@@ -52,10 +52,14 @@ public class DeadLetterQueueHandler {
         // Outgoing NextMove messages
         try {
             NextMoveOutMessage nextMoveMessage = objectMapper.readValue(message, NextMoveOutMessage.class);
-            errorMsg = "Request to receiver '%s' failed delivery over %s - Moved to DLQ".formatted(
+            // Receiver is missing for DPI print without receiver identifier
+            errorMsg = nextMoveMessage.getReceiverIdentifier() == null
+                    ? "Request without receiver failed delivery over %s - Moved to DLQ".formatted(
+                    nextMoveMessage.getServiceIdentifier())
+                    : "Request to receiver '%s' failed delivery over %s - Moved to DLQ".formatted(
                     nextMoveMessage.getReceiverIdentifier(), nextMoveMessage.getServiceIdentifier());
             messageId = nextMoveMessage.getMessageId();
-            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(nextMoveMessage));
+            auditError(errorMsg, nextMoveMessage);
             messageService.deleteMessage(messageId);
         } catch (JacksonException e) {
             // NOOP
@@ -72,5 +76,17 @@ public class DeadLetterQueueHandler {
         }
 
         conversationService.registerStatus(messageId, ReceiptStatus.FEIL, errorMsg);
+    }
+
+    /**
+     * Logging must never stop the message from being deleted and marked as failed - an exception here would make
+     * ActiveMQ redeliver the message from the DLQ over and over.
+     */
+    private static void auditError(String errorMsg, NextMoveOutMessage message) {
+        try {
+            Audit.error(errorMsg, NextMoveMessageMarkers.markerFrom(message));
+        } catch (RuntimeException e) {
+            Audit.error(errorMsg, e);
+        }
     }
 }

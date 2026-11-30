@@ -3,8 +3,12 @@ package no.difi.meldingsutveksling.logging;
 import com.google.common.base.Strings;
 import net.logstash.logback.marker.LogstashMarker;
 import net.logstash.logback.marker.Markers;
+import no.difi.meldingsutveksling.domain.PartnerIdentifier;
+import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.nextmove.NextMoveMessage;
 import no.difi.move.common.IdentifierHasher;
+
+import java.util.Objects;
 
 public class NextMoveMessageMarkers {
 
@@ -14,13 +18,15 @@ public class NextMoveMessageMarkers {
     public static LogstashMarker markerFrom(NextMoveMessage message) {
         final LogstashMarker conversationIdMarker = MarkerFactory.conversationIdMarker(message.getConversationId());
         final LogstashMarker messageIdMarker = MarkerFactory.messageIdMarker(message.getMessageId());
-        final LogstashMarker senderMarker = senderMarker(message.getSender().getIdentifier());
+        final StandardBusinessDocument sbd = message.getSbd();
+        final LogstashMarker senderMarker = senderMarker(identifierOf(sbd == null ? null : message.getSender()));
         final LogstashMarker senderIdentifierMarker = MarkerFactory.senderMarker(message.getSenderIdentifier());
-        final LogstashMarker receiverMarker = receiverMarker(message.getReceiver().getIdentifier());
+        // Receiver is missing for DPI print without receiver identifier
+        final LogstashMarker receiverMarker = receiverMarker(identifierOf(sbd == null ? null : message.getReceiver()));
         final LogstashMarker receiverIdentifierMarker = MarkerFactory.receiverMarker(message.getReceiverIdentifier());
-        final LogstashMarker messagetypeIdMarker = MarkerFactory.messageTypeMarker(message.getServiceIdentifier().toString());
-        final LogstashMarker processMarker = processMarker(message.getSbd().getProcess());
-        final LogstashMarker documentTypeMarker = documentTypeMarker(message.getSbd().getDocumentType());
+        final LogstashMarker messagetypeIdMarker = MarkerFactory.messageTypeMarker(Objects.toString(message.getServiceIdentifier(), null));
+        final LogstashMarker processMarker = processMarker(sbd == null ? null : sbd.getProcess());
+        final LogstashMarker documentTypeMarker = documentTypeMarker(sbd == null ? null : sbd.getDocumentType());
         return conversationIdMarker.and(messageIdMarker)
                 .and(senderMarker)
                 .and(senderIdentifierMarker)
@@ -29,6 +35,10 @@ public class NextMoveMessageMarkers {
                 .and(messagetypeIdMarker)
                 .and(processMarker)
                 .and(documentTypeMarker);
+    }
+
+    private static String identifierOf(PartnerIdentifier partnerIdentifier) {
+        return partnerIdentifier == null ? null : partnerIdentifier.getIdentifier();
     }
 
     public static LogstashMarker senderMarker(String sender) {
