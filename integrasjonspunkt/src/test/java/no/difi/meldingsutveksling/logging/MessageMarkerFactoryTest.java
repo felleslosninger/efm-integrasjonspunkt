@@ -51,8 +51,19 @@ class MessageMarkerFactoryTest {
                 .contains(Markers.append("sender", hashed), Markers.append("receiver", hashed));
     }
 
+    /**
+     * DPI print messages have no receiver in the SBD header.
+     */
+    @Test
+    void markerFrom_handlesMissingReceiver() {
+        StandardBusinessDocument sbd = sbd(ORGNR, null);
+
+        assertThat(fields(MessageMarkerFactory.markerFrom(sbd)))
+                .contains(Markers.append("sender", ORGNR), Markers.append("receiver", null));
+    }
+
     private static StandardBusinessDocument sbd(String sender, String receiver) {
-        return new StandardBusinessDocument()
+        StandardBusinessDocument sbd = new StandardBusinessDocument()
                 .setStandardBusinessDocumentHeader(new StandardBusinessDocumentHeader()
                         .setBusinessScope(new BusinessScope()
                                 .addScope(new Scope()
@@ -69,8 +80,8 @@ class MessageMarkerFactoryTest {
                         )
                         .setHeaderVersion("1.0")
                 )
-                .setSenderIdentifier(PartnerIdentifier.parse(sender))
-                .setReceiverIdentifier(PartnerIdentifier.parse(receiver));
+                .setSenderIdentifier(PartnerIdentifier.parse(sender));
+        return receiver != null ? sbd.setReceiverIdentifier(PartnerIdentifier.parse(receiver)) : sbd;
     }
 
     private static List<Marker> fields(LogstashMarker marker) {

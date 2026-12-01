@@ -2,6 +2,7 @@ package no.difi.meldingsutveksling.logging;
 
 import net.logstash.logback.marker.LogstashMarker;
 import net.logstash.logback.marker.Markers;
+import no.difi.meldingsutveksling.domain.PartnerIdentifier;
 import no.difi.meldingsutveksling.domain.sbdh.SBDUtil;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import org.apache.commons.io.FileUtils;
@@ -49,10 +50,13 @@ public class MessageMarkerFactory {
         LogstashMarker messageIdMarker = messageIdMarker(sbd.getMessageId());
         LogstashMarker messageTypeMarker = MarkerFactory.messageTypeMarker(sbd.getType());
         LogstashMarker journalPostIdMarker = journalPostIdMarker(SBDUtil.getJournalPostId(sbd));
-        LogstashMarker senderMarker = NextMoveMessageMarkers.senderMarker(sbd.getSenderIdentifier().getIdentifier());
-        LogstashMarker senderIdentifierMarker = senderMarker(sbd.getSenderIdentifier().getPrimaryIdentifier());
-        LogstashMarker receiverMarker = NextMoveMessageMarkers.receiverMarker(sbd.getReceiverIdentifier().getIdentifier());
-        LogstashMarker receiverIdentifierMarker = receiverMarker(sbd.getReceiverIdentifier().getPrimaryIdentifier());
+        PartnerIdentifier sender = sbd.getSenderIdentifier();
+        PartnerIdentifier receiver = sbd.getReceiverIdentifier();
+        LogstashMarker senderMarker = NextMoveMessageMarkers.senderMarker(sender != null ? sender.getIdentifier() : null);
+        LogstashMarker senderIdentifierMarker = senderMarker(sender != null ? sender.getPrimaryIdentifier() : null);
+        // Receiver is null for DPI print, where the address is in the business message instead of the SBD header.
+        LogstashMarker receiverMarker = NextMoveMessageMarkers.receiverMarker(receiver != null ? receiver.getIdentifier() : null);
+        LogstashMarker receiverIdentifierMarker = receiverMarker(receiver != null ? receiver.getPrimaryIdentifier() : null);
         LogstashMarker documentTypeMarker = documentTypeMarker(sbd.getDocumentType());
         LogstashMarker processMarker = processMarker(sbd.getProcess());
         return conversationIdMarker.and(messageTypeMarker)
