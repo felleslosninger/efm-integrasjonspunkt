@@ -5,6 +5,7 @@ import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -12,6 +13,8 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+// Output capture is global, so tests running in parallel could leak their warnings into it
+@Isolated
 @ExtendWith(OutputCaptureExtension.class)
 class AltinnFormidlingsTjenestenConfigValidationTest {
 

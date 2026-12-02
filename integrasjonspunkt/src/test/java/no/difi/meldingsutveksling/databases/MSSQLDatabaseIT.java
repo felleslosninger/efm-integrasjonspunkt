@@ -91,6 +91,16 @@ public class MSSQLDatabaseIT {
     }
 
     @Test
+    void verify_conversation_has_index_on_external_system_reference() {
+        var result = entityManager
+            .createNativeQuery("SELECT i.name FROM sys.indexes i JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id " +
+                "JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id " +
+                "WHERE i.object_id = OBJECT_ID('conversation') AND c.name = 'external_system_reference'", String.class)
+            .getResultList();
+        assertThat(result).hasSize(1);
+    }
+
+    @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     void find_by_message_id_uses_index_seek() throws SQLException {
         insertConversations();
