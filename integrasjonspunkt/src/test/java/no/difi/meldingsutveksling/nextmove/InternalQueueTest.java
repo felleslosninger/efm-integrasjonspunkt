@@ -1,6 +1,9 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryUnavailableException;
+import no.difi.move.common.io.pipe.Promise;
+import no.difi.move.common.io.pipe.PromiseRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -12,10 +15,12 @@ import org.springframework.jms.core.JmsTemplate;
 import org.springframework.web.client.HttpServerErrorException;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
@@ -57,6 +62,32 @@ class InternalQueueTest {
                 .isInstanceOf(NextMoveRuntimeException.class)
                 .hasRootCauseInstanceOf(HttpServerErrorException.class);
         verifyNoInteractions(deadLetterQueueHandler);
+    }
+
+    @Test
+    void queueInterruptExceptionInsidePromiseRegistersErrorWithoutRedelivery() throws Exception {
+        doThrow(rejectedPromise(new QueueInterruptException("Status 400: invalid"))).when(nextMoveSender).send(any());
+
+        assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
+        verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Status 400: invalid");
+    }
+
+    @Test
+    void otherExceptionInsidePromiseIsRethrownForRedelivery() throws Exception {
+        PromiseRuntimeException rejected = rejectedPromise(new IllegalStateException("temporary"));
+        doThrow(rejected).when(nextMoveSender).send(any());
+
+        assertThatThrownBy(() -> internalQueue.nextMoveListener(PAYLOAD, null)).isSameAs(rejected);
+        verifyNoInteractions(deadLetterQueueHandler);
+    }
+
+    private static PromiseRuntimeException rejectedPromise(Throwable cause) {
+        try {
+            new Promise<>((resolve, reject) -> reject.reject(cause), Runnable::run).await();
+        } catch (PromiseRuntimeException e) {
+            return e;
+        }
+        throw new AssertionError("Promise was not rejected");
     }
 
     private static ServiceRegistryUnavailableException serviceRegistryUnavailable() {
