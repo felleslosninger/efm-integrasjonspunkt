@@ -35,9 +35,28 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
      * Statuser der Altinn avviser selve meldingen, f.eks. valideringsfeil. Et nytt forsøk med samme melding vil feile
      * på samme måte. Andre statuser (bl.a. 401/403 ved utløpt eller feil token/scope, 404 ved feil URL, 408, 429 og
      * 5xx) forsøkes på nytt, slik at meldingene ikke går tapt mens feilen rettes. 409 behandles for seg, se
-     * {@link #handleIdempotentKeyConflict}.
+     * {@link #handleIdempotentKeyConflict}. Unntak for 400, se {@link #CONFIGURATION_ERROR_CODES}.
      */
     static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 413, 415, 422);
+
+    /**
+     * Feilkoder ({@code errorCode} i svaret) som Altinn gir med status 400, men som skyldes oppsett av ressurs, avsender
+     * eller mottaker, ikke selve meldingen. Når oppsettet er rettet, vil et nytt forsøk lykkes, så disse forsøkes på
+     * nytt. Se Errors.cs i <a href="https://github.com/Altinn/altinn-correspondence">altinn-correspondence</a>.
+     */
+    static final Set<Integer> CONFIGURATION_ERROR_CODES = Set.of(
+            1036, // InvalidResource: ressursen finnes ikke i ressursregisteret
+            1044, // RecipientLacksRequiredRolesForCorrespondence
+            1060, // CannotInitializeConfidentialCorrespondenceWithoutIsConfidentialFlag
+            1061, // CannotInitializeNonConfidentialCorrespondenceWithIsConfidentialFlag
+            1068, // CannotAllowForwardingOnCorrespondenceWithAuthLevel
+            1070, // CannotAllowForwardingOnConfidentialCorrespondence
+            1072, // RecipientNotInResourceAccessList
+            4002, // CouldNotFindPartyUuid
+            4003, // InvalidPartyId
+            4009, // IncorrectResourceType
+            4010  // IncorrectCorrespondenceResourceType
+    );
 
     private final ConversationService conversationService;
     private final AltinnDPVService altinnService;
@@ -81,7 +100,14 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
     }
 
     private static boolean isPermanentError(CorrespondenceApiException e) {
-        return e.getStatusCode() != null && PERMANENT_ERRORS.contains(e.getStatusCode().value());
+        return e.getStatusCode() != null
+                && PERMANENT_ERRORS.contains(e.getStatusCode().value())
+                && !isConfigurationError(e);
+    }
+
+    private static boolean isConfigurationError(CorrespondenceApiException e) {
+        // Set.of(...).contains(null) kaster NullPointerException
+        return e.getErrorCode() != null && CONFIGURATION_ERROR_CODES.contains(e.getErrorCode());
     }
 
     private void handleIdempotentKeyConflict(NextMoveOutMessage message, CorrespondenceApiException e) {

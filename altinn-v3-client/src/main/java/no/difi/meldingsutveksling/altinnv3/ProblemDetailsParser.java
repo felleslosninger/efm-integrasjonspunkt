@@ -1,8 +1,6 @@
 package no.difi.meldingsutveksling.altinnv3;
 
-import tools.jackson.databind.DeserializationFeature;
-import tools.jackson.databind.ObjectMapper;
-import no.digdir.altinn3.correspondence.model.ProblemDetails;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.client.ClientHttpResponse;
 
 import java.nio.charset.StandardCharsets;
@@ -13,22 +11,22 @@ public class ProblemDetailsParser {
     // https://datatracker.ietf.org/doc/html/rfc7807
 
     public static String parseClientHttpResponse(String prefix, ClientHttpResponse response) {
-        var jsonAsString = "NoProblemDetails";
         try {
-//            var objectMapper = new ObjectMapper().configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
-            var bodyAsBytes = response.getBody().readAllBytes();
-            if (bodyAsBytes.length == 0) return "%s: %d %s, %s".formatted(prefix, response.getStatusCode().value(), response.getStatusCode().toString(), "No body returned");
-            jsonAsString = new String(bodyAsBytes, StandardCharsets.UTF_8);
-//            var problemDetails = objectMapper.readValue(jsonAsString, ProblemDetails.class);
-//            if (problemDetails.getTitle() == null) problemDetails.setTitle("No title was given");
-//            if (problemDetails.getDetail() == null) problemDetails.setDetail("Response was : " + jsonAsString);
-            return "%s: %s".formatted(
-                prefix,
-                jsonAsString
-            );
+            return parse(prefix, response.getStatusCode(), response.getBody().readAllBytes());
         } catch (Exception e) {
-            return "Unable to parse as Altinn ProblemDetails: " + e.getMessage() + "(" + jsonAsString + ")";
+            return "Unable to parse as Altinn ProblemDetails: " + e.getMessage() + "(NoProblemDetails)";
         }
+    }
+
+    /**
+     * Same as {@link #parseClientHttpResponse}, for a body that has already been read, so the caller can also use it.
+     */
+    public static String parse(String prefix, HttpStatusCode statusCode, byte[] body) {
+        if (body.length == 0) return "%s: %d %s, %s".formatted(prefix, statusCode.value(), statusCode.toString(), "No body returned");
+        return "%s: %s".formatted(
+            prefix,
+            new String(body, StandardCharsets.UTF_8)
+        );
     }
 
 }

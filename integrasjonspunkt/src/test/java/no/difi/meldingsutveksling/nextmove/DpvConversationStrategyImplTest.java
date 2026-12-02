@@ -52,6 +52,39 @@ public class DpvConversationStrategyImplTest {
     }
 
     /**
+     * Feilkode fra Altinn som gjelder innholdet i meldingen (1037 MessageTitleTooLong).
+     */
+    @Test
+    public void send_throwsQueueInterruptException_whenAltinnRejectsTheMessageWithContentErrorCode() {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DIGITAL_DPV_MESSAGE;
+        CorrespondenceApiException clientError = new CorrespondenceApiException("Title too long", HttpStatus.BAD_REQUEST, 1037);
+
+        Mockito.when(altinnService.send(message)).thenThrow(clientError);
+
+        assertThrows(QueueInterruptException.class, () -> target.send(message));
+        Mockito.verifyNoInteractions(conversationService);
+    }
+
+    /**
+     * Altinn svarer 400 også når oppsettet av ressurs, avsender eller mottaker er feil (f.eks. 1036 ressurs finnes
+     * ikke i ressursregisteret, 1072 ikke i tilgangslisten, 4009 feil ressurstype). Det kan rettes uten å endre
+     * meldingen, så meldingen forsøkes sendt på nytt.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {1036, 1044, 1060, 1061, 1068, 1070, 1072, 4002, 4003, 4009, 4010})
+    public void send_rethrowsForRetry_whenAltinnRespondsBadRequestWithConfigurationErrorCode(int errorCode) {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DIGITAL_DPV_MESSAGE;
+        CorrespondenceApiException error = new CorrespondenceApiException("Configuration error", HttpStatus.BAD_REQUEST, errorCode);
+
+        Mockito.when(altinnService.send(message)).thenThrow(error);
+
+        CorrespondenceApiException exception = assertThrows(CorrespondenceApiException.class, () -> target.send(message));
+
+        assertSame(error, exception);
+        Mockito.verifyNoInteractions(conversationService);
+    }
+
+    /**
      * Feil som kan rettes uten å endre meldingen (bl.a. utløpt eller feil token/scope, feil URL, rate limiting og
      * serverfeil) skal ikke avbryte køen, slik at meldingen forsøkes sendt på nytt.
      */

@@ -8,24 +8,33 @@ public class CorrespondenceApiException extends RuntimeException {
 
     private final HttpStatusCode statusCode;
 
+    /**
+     * Altinn's own error code from the response body (e.g. 1036 for InvalidResource), or null if there is none.
+     */
+    private final Integer errorCode;
+
     public CorrespondenceApiException() {
-        super();
-        this.statusCode = null;
+        this(null, null, null);
     }
 
     public CorrespondenceApiException(String message) {
-        super(message);
-        this.statusCode = null;
+        this(message, null, null);
     }
 
     public CorrespondenceApiException(String message, Throwable cause) {
         super(message, cause);
         this.statusCode = null;
+        this.errorCode = null;
     }
 
     public CorrespondenceApiException(String message, HttpStatusCode statusCode) {
+        this(message, statusCode, null);
+    }
+
+    public CorrespondenceApiException(String message, HttpStatusCode statusCode, Integer errorCode) {
         super(message);
         this.statusCode = statusCode;
+        this.errorCode = errorCode;
     }
 
 }

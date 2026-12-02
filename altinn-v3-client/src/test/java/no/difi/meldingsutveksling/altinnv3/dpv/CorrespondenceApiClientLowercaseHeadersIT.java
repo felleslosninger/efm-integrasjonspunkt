@@ -141,13 +141,14 @@ class CorrespondenceApiClientLowercaseHeadersIT {
     @Test
     void badRequestWithLowercaseProblemJsonContentTypeThrowsCorrespondenceApiException() {
         var path = CORRESPONDENCE_BASE_PATH + "/correspondence?sendersReference=ref-1";
-        var problem = "{\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Invalid sendersReference\"}";
+        var problem = "{\"title\":\"Bad Request\",\"status\":400,\"detail\":\"Invalid sendersReference\",\"errorCode\":1036}";
         wireMockServer.stubFor(get(urlEqualTo(path))
             .willReturn(lowercaseResponse(400, "application/problem+json", problem)));
 
         var exception = assertThrows(CorrespondenceApiException.class, () -> client.findCorrespondences("ref-1"));
 
         assertEquals(400, exception.getStatusCode().value());
+        assertEquals(1036, exception.getErrorCode());
         assertTrue(exception.getMessage().contains("Invalid sendersReference"), exception.getMessage());
     }
 
