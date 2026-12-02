@@ -58,6 +58,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -67,12 +68,14 @@ import static no.difi.meldingsutveksling.NextMoveConsts.ARKIVMELDING_FILE;
 @Slf4j
 class FiksRestMapper {
 
-    static final String DEFAULT_POSTNUMMER = "0192";
-    static final String DEFAULT_POSTSTED = "Oslo";
-    static final String DEFAULT_ADRESSELINJE = "Ukjent adresse";
+    private static final String DEFAULT_POSTNUMMER = "0192";
+    private static final String DEFAULT_POSTSTED = "Oslo";
+    private static final String DEFAULT_ADRESSELINJE = "Ukjent adresse";
     private static final int MAX_ADRESSELINJER = 3;
     private static final int MAX_ADRESSELINJE_LENGTH = 70;
+    private static final int MAX_POSTSTED_LENGTH = 70;
     private static final int MAX_POSTNUMMER_LENGTH = 20;
+    private static final Pattern WHITESPACE = Pattern.compile("[\\s\\u00A0\\u2007\\u202F]+");
 
     private final IntegrasjonspunktProperties properties;
     private final ServiceRegistryLookup serviceRegistry;
@@ -324,62 +327,78 @@ class FiksRestMapper {
     }
 
     /**
-     * Lager en adresse som oppfyller SvarUt sine krav: adresselinje1 og poststed er påkrevd (1-70 tegn),
-     * adresselinje2/3 maks 70 tegn og postnummer maks 20 tegn. Tomme verdier behandles som manglende.
-     * Mangler poststed brukes en standardadresse (0192 Oslo), og mangler adresselinjer brukes navnet.
-     * Lange adresser fordeles over inntil tre adresselinjer, og resten kuttes.
+     * Builds an address that satisfies SvarUt: adresselinje1 and poststed are required (1-70 chars),
+     * adresselinje2/3 max 70 chars and postnummer max 20 chars. Blank values are treated as missing.
+     * Without poststed the default address (0192 Oslo) is used, and without adresselinjer the name is used.
      */
     static Adresse adresse(String navn, List<String> adresselinjer, String postnummer, String poststed) {
-        List<String> linjer = tilAdresselinjer(adresselinjer);
-        String sted = normaliser(poststed);
-        String nummer = normaliser(postnummer);
+        List<String> lines = toAdresselinjer(adresselinjer);
+        String sted = normalize(poststed);
+        String nummer = normalize(postnummer);
 
         if (sted.isEmpty()) {
-            log.warn("Missing poststed in address for '{}' - using default address {} {}", navn, DEFAULT_POSTNUMMER, DEFAULT_POSTSTED);
-            linjer = List.of();
+            log.warn("Missing poststed in address - using default address {} {}", DEFAULT_POSTNUMMER, DEFAULT_POSTSTED);
+            lines = List.of();
             sted = DEFAULT_POSTSTED;
             nummer = DEFAULT_POSTNUMMER;
         }
-        if (linjer.isEmpty()) {
-            linjer = tilAdresselinjer(Collections.singletonList(StringUtils.hasText(navn) ? navn : DEFAULT_ADRESSELINJE));
+        if (lines.isEmpty()) {
+            String name = normalize(navn);
+            lines = toAdresselinjer(Collections.singletonList(name.isEmpty() ? DEFAULT_ADRESSELINJE : name));
         }
 
         return new AdresseBuilder()
-            .adresselinje1(linjer.getFirst())
-            .adresselinje2(linjer.size() > 1 ? linjer.get(1) : null)
-            .adresselinje3(linjer.size() > 2 ? linjer.get(2) : null)
-            .postnummer(nummer.isEmpty() ? null : kutt(nummer, MAX_POSTNUMMER_LENGTH))
-            .poststed(kutt(sted, MAX_ADRESSELINJE_LENGTH))
+            .adresselinje1(lines.getFirst())
+            .adresselinje2(lines.size() > 1 ? lines.get(1) : null)
+            .adresselinje3(lines.size() > 2 ? lines.get(2) : null)
+            .postnummer(nummer.isEmpty() ? null : truncate(nummer, MAX_POSTNUMMER_LENGTH))
+            .poststed(truncate(sted, MAX_POSTSTED_LENGTH))
             .build();
     }
 
-    private static List<String> tilAdresselinjer(List<String> adresselinjer) {
-        String rest = adresselinjer == null ? "" : normaliser(adresselinjer.stream()
-            .filter(StringUtils::hasText)
-            .collect(Collectors.joining(" ")));
+    /**
+     * Keeps the lines as they are when they fit in three adresselinjer. Otherwise the lines are joined and
+     * split again at spaces, and whatever does not fit in three lines is cut.
+     */
+    private static List<String> toAdresselinjer(List<String> adresselinjer) {
+        List<String> lines = adresselinjer == null ? List.of() : adresselinjer.stream()
+            .map(FiksRestMapper::normalize)
+            .filter(s -> !s.isEmpty())
+            .toList();
+        if (lines.size() <= MAX_ADRESSELINJER && lines.stream().allMatch(s -> s.length() <= MAX_ADRESSELINJE_LENGTH)) {
+            return lines;
+        }
 
-        List<String> linjer = new ArrayList<>();
-        while (!rest.isEmpty() && linjer.size() < MAX_ADRESSELINJER) {
-            if (rest.length() <= MAX_ADRESSELINJE_LENGTH || linjer.size() == MAX_ADRESSELINJER - 1) {
-                linjer.add(kutt(rest, MAX_ADRESSELINJE_LENGTH));
+        String rest = String.join(" ", lines);
+        List<String> result = new ArrayList<>();
+        while (!rest.isEmpty() && result.size() < MAX_ADRESSELINJER) {
+            if (rest.length() <= MAX_ADRESSELINJE_LENGTH || result.size() == MAX_ADRESSELINJER - 1) {
+                result.add(truncate(rest, MAX_ADRESSELINJE_LENGTH));
                 break;
             }
             int split = rest.lastIndexOf(' ', MAX_ADRESSELINJE_LENGTH);
             if (split <= 0) {
-                split = MAX_ADRESSELINJE_LENGTH;
+                split = truncationIndex(rest, MAX_ADRESSELINJE_LENGTH);
             }
-            linjer.add(rest.substring(0, split).strip());
+            result.add(rest.substring(0, split).strip());
             rest = rest.substring(split).strip();
         }
-        return linjer;
+        return result;
     }
 
-    private static String normaliser(String s) {
-        return s == null ? "" : s.replaceAll("\\s+", " ").strip();
+    private static String normalize(String s) {
+        return s == null ? "" : WHITESPACE.matcher(s).replaceAll(" ").strip();
     }
 
-    private static String kutt(String s, int maxLength) {
-        return s.length() <= maxLength ? s : s.substring(0, maxLength).strip();
+    private static String truncate(String s, int maxLength) {
+        return s.length() <= maxLength ? s : s.substring(0, truncationIndex(s, maxLength)).strip();
+    }
+
+    /**
+     * Avoids splitting a surrogate pair.
+     */
+    private static int truncationIndex(String s, int maxLength) {
+        return Character.isHighSurrogate(s.charAt(maxLength - 1)) ? maxLength - 1 : maxLength;
     }
 
     private List<Metadata> getMetadataList(Journalpost journalpost) {

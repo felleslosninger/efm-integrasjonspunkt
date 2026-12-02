@@ -186,14 +186,76 @@ class SvarUtRestClientIT {
             """));
     }
 
+    @Test
+    void sendMessage_avsenderWithSeveralPostadresser_sendsThemAsAdresselinjer() throws Exception {
+        givenArkivmeldingWithKorrespondansepart("""
+            <korrespondansepart>
+                <korrespondanseparttype>Avsender</korrespondanseparttype>
+                <korrespondansepartNavn>Oslo kommune</korrespondansepartNavn>
+                <postadresse>Byrådsavdeling for finans</postadresse>
+                <postadresse>Postboks 1</postadresse>
+                <postnummer>0037</postnummer>
+                <poststed>Oslo</poststed>
+            </korrespondansepart>
+            """);
+
+        assertThat(sendAndGetForsendelse().path("svarSendesTil").path("adresse")).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Byrådsavdeling for finans", "adresselinje2": "Postboks 1", "adresselinje3": null,
+             "postnummer": "0037", "poststed": "Oslo", "landkode": null}
+            """));
+    }
+
+    @Test
+    void sendMessage_avsenderWithBlankPostadresse_sendsDefaultAddress() throws Exception {
+        givenArkivmeldingWithKorrespondansepart("""
+            <korrespondansepart>
+                <korrespondanseparttype>Avsender</korrespondanseparttype>
+                <korrespondansepartNavn>Oslo kommune</korrespondansepartNavn>
+                <postadresse> </postadresse>
+                <postnummer></postnummer>
+                <poststed> </poststed>
+            </korrespondansepart>
+            """);
+
+        assertThat(sendAndGetForsendelse().path("svarSendesTil").path("adresse")).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Oslo kommune", "adresselinje2": null, "adresselinje3": null,
+             "postnummer": "0192", "poststed": "Oslo", "landkode": null}
+            """));
+    }
+
+    @Test
+    void sendMessage_noAvsenderAndSenderWithoutPostadresse_sendsDefaultAddress() throws Exception {
+        givenArkivmeldingWithKorrespondansepart("");
+        given(serviceRegistry.getInfoRecord(SENDER)).willReturn(new InfoRecord(SENDER, "Avsender kommune", new EntityType("Organisasjonsledd", "ORGL"), null));
+
+        JsonNode svarSendesTil = sendAndGetForsendelse().path("svarSendesTil");
+
+        assertThat(svarSendesTil.path("navn").asText()).isEqualTo("Avsender kommune");
+        assertThat(svarSendesTil.path("digitalId").asText()).isEqualTo(SENDER);
+        assertThat(svarSendesTil.path("adresse")).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Avsender kommune", "adresselinje2": null, "adresselinje3": null,
+             "postnummer": "0192", "poststed": "Oslo", "landkode": null}
+            """));
+    }
+
+    private void givenArkivmeldingWithKorrespondansepart(String korrespondansepart) throws Exception {
+        String arkivmelding = new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8)
+            .replaceFirst("(?s)<korrespondansepart>.*</korrespondansepart>", korrespondansepart);
+        given(persister.read(MESSAGE_ID, "arkivmelding.xml")).willReturn(resource(arkivmelding));
+    }
+
     private JsonNode sendAndGetMottakerAdresse() throws Exception {
+        return sendAndGetForsendelse().path("mottaker").path("adresse");
+    }
+
+    private JsonNode sendAndGetForsendelse() throws Exception {
         wireMock.stubFor(post(sendPath())
             .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
 
         client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
 
         LoggedRequest request = wireMock.getAllServeEvents().getFirst().getRequest();
-        return OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString()).path("mottaker").path("adresse");
+        return OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString());
     }
 
     @Test

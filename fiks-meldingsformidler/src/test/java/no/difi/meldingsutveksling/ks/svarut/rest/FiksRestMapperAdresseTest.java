@@ -32,16 +32,18 @@ class FiksRestMapperAdresseTest {
 
     @ParameterizedTest
     @NullAndEmptySource
-    @ValueSource(strings = {" ", "\t\n"})
+    @ValueSource(strings = {" ", "\t\n", "\u00A0", "\u2007", "\u202F"})
     void blankAddress_usesDefaultAddress(String blank) {
         Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", Arrays.asList(blank, blank), blank, blank);
 
         assertThat(adresse).isEqualTo(new Adresse("Mottaker kommune", "Oslo", null, null, "0192", null));
     }
 
-    @Test
-    void missingAddressAndName_usesPlaceholderAsAdresselinje1() {
-        Adresse adresse = FiksRestMapper.adresse(null, List.of(), "", "");
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "\u00A0"})
+    void missingAddressAndName_usesPlaceholderAsAdresselinje1(String navn) {
+        Adresse adresse = FiksRestMapper.adresse(navn, List.of(), "", "");
 
         assertThat(adresse).isEqualTo(new Adresse("Ukjent adresse", "Oslo", null, null, "0192", null));
     }
@@ -69,9 +71,33 @@ class FiksRestMapperAdresseTest {
 
     @Test
     void valuesAreTrimmedAndWhitespaceNormalized() {
-        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of("  Postboks 1\n", " Sentrum "), " 5000 ", " Bergen ");
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of("  Postboks\u00A0 1\n", " "), " 5000 ", " Bergen ");
 
-        assertThat(adresse).isEqualTo(new Adresse("Postboks 1 Sentrum", "Bergen", null, null, "5000", null));
+        assertThat(adresse).isEqualTo(new Adresse("Postboks 1", "Bergen", null, null, "5000", null));
+    }
+
+    @Test
+    void severalAdresselinjerThatFit_areKeptAsSeparateLines() {
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of("Avdeling X", "", "Postboks 1", "Sentrum"), "5000", "Bergen");
+
+        assertThat(adresse).isEqualTo(new Adresse("Avdeling X", "Bergen", "Postboks 1", "Sentrum", "5000", null));
+    }
+
+    @Test
+    void moreThanThreeAdresselinjer_areJoinedAndSplitAgain() {
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of("Avdeling X", "Seksjon Y", "Postboks 1", "Sentrum"), "5000", "Bergen");
+
+        assertThat(adresse).isEqualTo(new Adresse("Avdeling X Seksjon Y Postboks 1 Sentrum", "Bergen", null, null, "5000", null));
+    }
+
+    @Test
+    void severalAdresselinjerThatTogetherExceed70_areKeptAsSeparateLines() {
+        String a = "a".repeat(60);
+        String b = "b".repeat(60);
+
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of(a, b), "5000", "Bergen");
+
+        assertThat(adresse).isEqualTo(new Adresse(a, "Bergen", b, null, "5000", null));
     }
 
     @Test
@@ -87,6 +113,15 @@ class FiksRestMapperAdresseTest {
     }
 
     @Test
+    void spaceExactlyAfter70Chars_givesAdresselinje1Of70Chars() {
+        String first = "a".repeat(70);
+
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of(first + " Postboks 1"), "5000", "Bergen");
+
+        assertThat(adresse).isEqualTo(new Adresse(first, "Bergen", "Postboks 1", null, "5000", null));
+    }
+
+    @Test
     void tooLongAddress_isTruncatedAfterThreeAdresselinjer() {
         String linje = "x".repeat(250);
 
@@ -98,7 +133,28 @@ class FiksRestMapperAdresseTest {
     }
 
     @Test
-    void longName_isTruncatedWhenUsedAsAdresselinje1() {
+    void tooLongAddressWithSpaces_isCutMidWordOnThirdLineWithoutTrailingSpace() {
+        String linje = "Ord ".repeat(60).strip(); // 239 tegn
+
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of(linje), "5000", "Bergen");
+
+        assertThat(List.of(adresse.getAdresselinje1(), adresse.getAdresselinje2(), adresse.getAdresselinje3()))
+            .allSatisfy(l -> assertThat(l).hasSizeBetween(1, 70).doesNotStartWith(" ").doesNotEndWith(" "));
+        assertThat(adresse.getAdresselinje3()).isEqualTo("Ord ".repeat(17) + "Or");
+    }
+
+    @Test
+    void truncation_doesNotSplitSurrogatePair() {
+        String linje = "x".repeat(69) + "\uD83C\uDFE0" + "x".repeat(10);
+
+        Adresse adresse = FiksRestMapper.adresse("Mottaker kommune", List.of(linje), "5000", "Bergen");
+
+        assertThat(adresse.getAdresselinje1()).isEqualTo("x".repeat(69));
+        assertThat(adresse.getAdresselinje2()).isEqualTo("\uD83C\uDFE0" + "x".repeat(10));
+    }
+
+    @Test
+    void longName_isSplitOverAdresselinjerWhenUsedAsAddress() {
         Adresse adresse = FiksRestMapper.adresse("n".repeat(100), null, null, null);
 
         assertThat(adresse.getAdresselinje1()).isEqualTo("n".repeat(70));
