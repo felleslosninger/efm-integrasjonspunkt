@@ -50,6 +50,7 @@ import org.w3c.dom.NodeList;
 
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
@@ -183,6 +184,15 @@ class FiksRestMapper {
         } catch (JAXBException | IOException e) {
             throw new NextMoveRuntimeException("Failed to get Arkivmelding", e);
         }
+    }
+
+    /**
+     * Arkivmeldingen slik avsender har levert den, for logging. Den leses som UTF-8, så en arkivmelding med en annen
+     * encoding kan vise feil tegn i loggen. Mappingen påvirkes ikke, den bruker JAXB.
+     */
+    String getArkivmeldingXml(NextMoveOutMessage message) throws NextMoveException, IOException {
+        return optionalCryptoMessagePersister.read(message.getMessageId(), getArkivmeldingIdentifier(message))
+            .getContentAsString(StandardCharsets.UTF_8);
     }
 
     private String getArkivmeldingIdentifier(NextMoveOutMessage message) throws NextMoveException {
