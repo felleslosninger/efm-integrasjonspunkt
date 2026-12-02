@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static no.difi.meldingsutveksling.logging.NextMoveMessageMarkers.markerFrom;
@@ -29,6 +30,14 @@ import static no.difi.meldingsutveksling.receipt.ReceiptStatus.*;
 @Order
 @RequiredArgsConstructor
 public class DpvConversationStrategyImpl implements DpvConversationStrategy {
+
+    /**
+     * Statuser der Altinn avviser selve meldingen, f.eks. valideringsfeil. Et nytt forsøk med samme melding vil feile
+     * på samme måte. Andre statuser (bl.a. 401/403 ved utløpt eller feil token/scope, 404 ved feil URL, 408, 429 og
+     * 5xx) forsøkes på nytt, slik at meldingene ikke går tapt mens feilen rettes. 409 behandles for seg, se
+     * {@link #handleIdempotentKeyConflict}.
+     */
+    static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 413, 415, 422);
 
     private final ConversationService conversationService;
     private final AltinnDPVService altinnService;
@@ -55,7 +64,11 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
                 handleIdempotentKeyConflict(message, e);
                 return;
             }
-            if (e.getStatusCode() != null && e.getStatusCode().is4xxClientError()) {
+            if (isPermanentError(e)) {
+                // Avbryter køen slik at meldingen får status FEIL med en gang, i stedet for å bli forsøkt sendt
+                // på nytt i opptil difi.move.queue.maximum-retry-hours før den havner på DLQ.
+                // QueueInterruptException har ingen cause, så stacktracen logges her.
+                log.warn(markerFrom(message), "Altinn rejected message [{}] - will not retry", message.getMessageId(), e);
                 throw new QueueInterruptException(e.getMessage());
             }
             throw e;
@@ -65,6 +78,10 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
             .ifPresent(conversation -> conversationService.save(conversation
                 .setExternalSystemReference(correspondenceid.toString())));
 
+    }
+
+    private static boolean isPermanentError(CorrespondenceApiException e) {
+        return e.getStatusCode() != null && PERMANENT_ERRORS.contains(e.getStatusCode().value());
     }
 
     private void handleIdempotentKeyConflict(NextMoveOutMessage message, CorrespondenceApiException e) {
