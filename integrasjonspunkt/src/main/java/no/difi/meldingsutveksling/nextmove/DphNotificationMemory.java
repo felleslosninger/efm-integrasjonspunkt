@@ -49,8 +49,8 @@ public class DphNotificationMemory {
     private final IntegrasjonspunktProperties properties;
 
     /**
-     * The messages that have been received or rejected, but whose steps are not all done, by HER-id and NHN message
-     * id.
+     * The messages that have been received or rejected, by HER-id and NHN message id. They are remembered until their
+     * notifications are deleted, or their remaining steps are completed or given up.
      */
     private final Map<String, DphHandledMessage> handledMessages = new ConcurrentHashMap<>();
 

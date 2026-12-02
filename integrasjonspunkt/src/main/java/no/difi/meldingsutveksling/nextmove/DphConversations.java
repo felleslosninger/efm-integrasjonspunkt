@@ -138,7 +138,7 @@ public class DphConversations {
         IncomingMessage incomingMessage = handled.getMessage();
         String messageId = incomingMessage.getBusinessDocumentId();
         StandardBusinessDocument sbd = handled.getSbd();
-        String defaultDocumentType = handled.isApplicationReceipt()
+        String defaultDocumentType = handled.isRejectedApplicationReceipt()
             ? properties.getDph().getReceiptDocumentType()
             : properties.getDph().getDialogmeldingDocumentType();
         // The business document of a rejected message may lack any of these

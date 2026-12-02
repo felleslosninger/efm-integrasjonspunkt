@@ -24,12 +24,12 @@ final class DphHandledMessage {
      */
     private final StandardBusinessDocument sbd;
     /**
-     * Whether the rejected message is an ApplicationReceipt.
+     * Whether the rejected message is itself an ApplicationReceipt.
      */
-    private final boolean applicationReceipt;
+    private final boolean rejectedApplicationReceipt;
 
     /**
-     * The key {@link DphNotificationMemory} remembers the message by.
+     * The key {@link DphNotificationMemory} remembers the message by, which is set once it is remembered.
      */
     private String key;
     /**
@@ -53,13 +53,13 @@ final class DphHandledMessage {
     private boolean completionFailureLogged;
 
     private DphHandledMessage(Integer herId, IncomingMessage message, DialogmeldingKvitteringMessage pendingApplicationReceipt,
-                              KvitteringStatusMessage rejectionError, StandardBusinessDocument sbd, boolean applicationReceipt) {
+                              KvitteringStatusMessage rejectionError, StandardBusinessDocument sbd, boolean rejectedApplicationReceipt) {
         this.herId = herId;
         this.message = message;
         this.pendingApplicationReceipt = pendingApplicationReceipt;
         this.rejectionError = rejectionError;
         this.sbd = sbd;
-        this.applicationReceipt = applicationReceipt;
+        this.rejectedApplicationReceipt = rejectedApplicationReceipt;
     }
 
     /**
