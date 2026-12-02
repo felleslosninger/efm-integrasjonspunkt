@@ -150,6 +150,15 @@
         </encoder>
     </appender>
 
+    <!--
+        The content of DPF forsendelser sent to SvarUt (names, addresses, titles) is logged on DEBUG for troubleshooting.
+        additivity="false" keeps it out of the Logstash appenders, so it stays in the local console/file log only.
+    -->
+    <logger name="no.difi.meldingsutveksling.ks.svarut.rest.SvarUtRestClient.forsendelse" additivity="false">
+        <appender-ref ref="${stdoutAppender:-CONSOLE}"/>
+        <appender-ref ref="FILE"/>
+    </logger>
+
     <!-- select root log level and which appenders to enable -->
 
     <condition class="ch.qos.logback.core.boolex.PropertyEqualityCondition">

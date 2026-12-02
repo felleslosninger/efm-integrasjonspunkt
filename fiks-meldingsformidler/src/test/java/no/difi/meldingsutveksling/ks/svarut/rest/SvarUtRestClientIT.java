@@ -1,5 +1,9 @@
 package no.difi.meldingsutveksling.ks.svarut.rest;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
@@ -27,6 +31,7 @@ import no.ks.svarut.klient.SvarUtKlientException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
@@ -144,6 +149,56 @@ class SvarUtRestClientIT {
         assertThat(vedlegg.getHeader("Content-Disposition").firstValue()).contains("filename=\"vedlegg.txt\"");
         assertThat(vedlegg.getHeader("Content-Type").firstValue()).isEqualTo("text/plain");
         assertThat(vedlegg.getBody().asString()).isEqualTo("TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_debugEnabled_logsForsendelseAsSentToSvarUt() throws Exception {
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+
+        try {
+            client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).hasSize(1);
+        ILoggingEvent event = appender.list.getFirst();
+        assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
+        assertThat(event.getArgumentArray()[0]).isEqualTo(MESSAGE_ID);
+        // Det som logges skal være det samme som sendes til SvarUt
+        LoggedRequest request = wireMock.getAllServeEvents().getFirst().getRequest();
+        assertThat(OBJECT_MAPPER.readTree((String) event.getArgumentArray()[1]))
+            .isEqualTo(OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString()));
+        assertThat(event.getFormattedMessage()).doesNotContain("PDF-innhold", "TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_debugDisabled_doesNotLogForsendelse() {
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.INFO);
+
+        try {
+            client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
     }
 
     @Test
