@@ -2,6 +2,7 @@ package no.difi.meldingsutveksling.nextmove;
 
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryUnavailableException;
+import no.difi.move.common.io.pipe.Promise;
 import no.difi.move.common.io.pipe.PromiseRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -19,7 +20,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -69,40 +69,37 @@ class InternalQueueTest {
      * redelivered until the retry period has passed.
      */
     @Test
-    void queueInterruptExceptionRegistersErrorAndRemovesMessage() throws Exception {
+    void queueInterruptExceptionRegistersErrorWithoutRedelivery() throws Exception {
         doThrow(new QueueInterruptException("Rejected")).when(nextMoveSender).send(any());
 
         assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
         verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Rejected");
     }
 
-    /**
-     * Thrown from within a promise (DPF).
-     */
     @Test
-    void queueInterruptExceptionWrappedInPromiseRuntimeExceptionRegistersErrorAndRemovesMessage() throws Exception {
-        doThrow(promiseRuntimeException(new QueueInterruptException("Rejected"))).when(nextMoveSender).send(any());
+    void queueInterruptExceptionInsidePromiseRegistersErrorWithoutRedelivery() throws Exception {
+        doThrow(rejectedPromise(new QueueInterruptException("Status 400: invalid"))).when(nextMoveSender).send(any());
 
         assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
-        verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Rejected");
+        verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Status 400: invalid");
     }
 
     @Test
-    void otherPromiseRuntimeExceptionIsRethrownForRedelivery() throws Exception {
-        PromiseRuntimeException exception = promiseRuntimeException(new IllegalStateException("boom"));
-        doThrow(exception).when(nextMoveSender).send(any());
+    void otherExceptionInsidePromiseIsRethrownForRedelivery() throws Exception {
+        PromiseRuntimeException rejected = rejectedPromise(new IllegalStateException("temporary"));
+        doThrow(rejected).when(nextMoveSender).send(any());
 
-        assertThatThrownBy(() -> internalQueue.nextMoveListener(PAYLOAD, null)).isSameAs(exception);
+        assertThatThrownBy(() -> internalQueue.nextMoveListener(PAYLOAD, null)).isSameAs(rejected);
         verifyNoInteractions(deadLetterQueueHandler);
     }
 
-    /**
-     * PromiseRuntimeException has no public constructor.
-     */
-    private static PromiseRuntimeException promiseRuntimeException(Throwable cause) {
-        PromiseRuntimeException exception = mock(PromiseRuntimeException.class);
-        given(exception.getCause()).willReturn(cause);
-        return exception;
+    private static PromiseRuntimeException rejectedPromise(Throwable cause) {
+        try {
+            new Promise<>((resolve, reject) -> reject.reject(cause), Runnable::run).await();
+        } catch (PromiseRuntimeException e) {
+            return e;
+        }
+        throw new AssertionError("Promise was not rejected");
     }
 
     private static ServiceRegistryUnavailableException serviceRegistryUnavailable() {

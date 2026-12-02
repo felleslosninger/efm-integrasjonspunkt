@@ -7,6 +7,7 @@ import com.fasterxml.jackson.module.kotlin.KotlinModule;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ks.svarut.ForsendelseStatus;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtClient;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
@@ -16,6 +17,8 @@ import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.move.common.io.pipe.Reject;
 import no.ks.fiks.svarut.forsendelse.send.model.v3.OrganisasjonForsendelse;
+import no.ks.svarut.klient.ErrorMessage;
+import no.ks.svarut.klient.SvarUtKlientException;
 import no.ks.svarut.klient.forsendelse.eksternRef.v2.EksternRefKlientV2;
 import no.ks.svarut.klient.forsendelse.send.v3.SendKlientV3;
 import no.ks.svarut.klient.forsendelse.status.v3.StatusKlientV3;
@@ -44,6 +47,13 @@ public class SvarUtRestClient implements SvarUtClient {
     static final String FORSENDELSE_LOGGER_NAME = "no.difi.meldingsutveksling.ks.svarut.rest.SvarUtRestClient.forsendelse";
     private static final Logger FORSENDELSE_LOG = LoggerFactory.getLogger(FORSENDELSE_LOGGER_NAME);
 
+    /**
+     * Statuser der SvarUt avviser selve forsendelsen, f.eks. valideringsfeil. Et nytt forsøk med samme forsendelse
+     * vil feile på samme måte. Andre statuser (bl.a. 401/403/404 ved feil konfigurasjon, 409, 429 og 5xx) forsøkes
+     * på nytt, slik at meldingene ikke går tapt mens feilen rettes.
+     */
+    private static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 413, 415, 422);
+
     private final UUID kontoId;
     private final SendKlientV3 sendKlient;
     private final FiksRestMapper fiksMapper;
@@ -68,6 +78,15 @@ public class SvarUtRestClient implements SvarUtClient {
 
             UUID id = sendKlient.sendTilOrganisasjon(kontoId, forsendelse, dokumentnavnToData);
             return id.toString();
+        } catch (SvarUtKlientException e) {
+            if (isPermanentError(e)) {
+                // Avbryter køen slik at meldingen får status FEIL med en gang, i stedet for å bli forsøkt sendt
+                // på nytt i opptil difi.move.queue.maximum-retry-hours før den havner på DLQ.
+                // QueueInterruptException har ingen cause, så stacktracen logges her.
+                log.warn("SvarUt rejected forsendelse for messageId={} - will not retry", message.getMessageId(), e);
+                throw new QueueInterruptException(describe(e));
+            }
+            throw e;
         } catch (NextMoveException e) {
             throw new SvarUtServiceException("Couldn't create Forsendelse", e);
         } catch (IOException e) {
@@ -99,6 +118,30 @@ public class SvarUtRestClient implements SvarUtClient {
             // Logging skal aldri stoppe sendingen
             log.warn("Could not log forsendelse for messageId={}", message.getMessageId(), e);
         }
+    }
+
+    /**
+     * fiks-svarut-klient gir ikke tilgang til HTTP-statusen, bare til feltet {@code status} i JSON-svaret. Mangler
+     * det, forsøkes meldingen på nytt.
+     */
+    private static boolean isPermanentError(SvarUtKlientException e) {
+        Integer status = e.getErrorMessage().getStatus();
+        return status != null && PERMANENT_ERRORS.contains(status);
+    }
+
+    private static String describe(SvarUtKlientException e) {
+        ErrorMessage errorMessage = e.getErrorMessage();
+        StringBuilder sb = new StringBuilder("SvarUt rejected the forsendelse: ").append(e.getMessage());
+        if (errorMessage.getErrorCode() != null) {
+            sb.append(" (errorCode=").append(errorMessage.getErrorCode()).append(')');
+        }
+        if (errorMessage.getErrorDetails() != null && !errorMessage.getErrorDetails().isEmpty()) {
+            sb.append(" (errorDetails=").append(errorMessage.getErrorDetails()).append(')');
+        }
+        if (errorMessage.getErrorId() != null) {
+            sb.append(" (errorId=").append(errorMessage.getErrorId()).append(')');
+        }
+        return sb.toString();
     }
 
     @Override
