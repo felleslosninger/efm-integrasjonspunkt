@@ -317,8 +317,8 @@ class FiksRestMapper {
                 .postnummer(infoRecord.getPostadresse().getPostnummer())
                 .poststed(infoRecord.getPostadresse().getPoststed());
         } else {
-            builder.poststed("0192")
-                .postnummer("Oslo");
+            builder.postnummer("0192")
+                .poststed("Oslo");
         }
 
         return builder.build();
