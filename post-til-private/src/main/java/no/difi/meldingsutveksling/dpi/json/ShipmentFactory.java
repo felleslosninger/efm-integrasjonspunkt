@@ -25,29 +25,29 @@ public class ShipmentFactory {
 
     public Shipment getShipment(MeldingsformidlerRequest request) {
         return new Shipment()
-                .setSender(request.getSender())
-                .setReceiver(request.getPostkasseProvider())
-                .setMessageId(request.getMessageId())
-                .setConversationId(request.getConversationId())
-                .setChannel(channelNormalizer.normalize(request.getMpcId()))
-                .setExpectedResponseDateTime(request.getExpectedResponseDateTime())
+                .setSender(request.sender())
+                .setReceiver(request.postkasseProvider())
+                .setMessageId(request.messageId())
+                .setConversationId(request.conversationId())
+                .setChannel(channelNormalizer.normalize(request.mpcId()))
+                .setExpectedResponseDateTime(request.expectedResponseDateTime())
                 .setBusinessMessage(getBusinessMessage(request))
-                .setParcel(request.getParcel())
-                .setReceiverBusinessCertificate(X509CertificateHelper.createX509Certificate(request.getCertificate()))
-                .setLanguage(request.getLanguage());
+                .setParcel(request.parcel())
+                .setReceiverBusinessCertificate(X509CertificateHelper.createX509Certificate(request.certificate()))
+                .setLanguage(request.language());
     }
 
     private BusinessMessage getBusinessMessage(MeldingsformidlerRequest request) {
-        return request.isPrintProvider() ? getUtskrift(request) : getDigital(request);
+        return request.printProvider() ? getUtskrift(request) : getDigital(request);
     }
 
     private Utskrift getUtskrift(MeldingsformidlerRequest request) {
         return new Utskrift()
                 .setAvsender(getAvsender(request))
-                .setMottaker(getAddressInformation(request.getPostAddress()))
-                .setUtskriftstype(getUtskriftstype(request.getPrintColor()))
+                .setMottaker(getAddressInformation(request.postAddress()))
+                .setUtskriftstype(getUtskriftstype(request.printColor()))
                 .setRetur(getRetur(request))
-                .setPosttype(getPosttype(request.getPostalCategory()));
+                .setPosttype(getPosttype(request.postalCategory()));
     }
 
     private Utskrift.Posttype getPosttype(PostalCategory postalCategory) {
@@ -58,8 +58,8 @@ public class ShipmentFactory {
 
     private Retur getRetur(MeldingsformidlerRequest request) {
         return new Retur()
-                .setMottaker(getAddressInformation(request.getReturnAddress()))
-                .setReturposthaandtering(getReturposthaandtering(request.getReturnHandling()));
+                .setMottaker(getAddressInformation(request.returnAddress()))
+                .setReturposthaandtering(getReturposthaandtering(request.returnHandling()));
     }
 
     private Retur.Returposthaandtering getReturposthaandtering(ReturnHandling returnHandling) {
@@ -136,46 +136,46 @@ public class ShipmentFactory {
         return new Digital()
                 .setAvsender(getAvsender(request))
                 .setMottaker(new Personmottaker()
-                        .setPostkasseadresse(request.getPostkasseAdresse()))
-                .setSikkerhetsnivaa(request.getSecurityLevel())
-                .setVirkningstidspunkt(request.getVirkningsdato())
-                .setAapningskvittering(request.isAapningskvittering())
-                .setIkkesensitivtittel(request.getSubject())
-                .setSpraak(request.getLanguage())
+                        .setPostkasseadresse(request.postkasseAdresse()))
+                .setSikkerhetsnivaa(request.securityLevel())
+                .setVirkningstidspunkt(request.virkningsdato())
+                .setAapningskvittering(request.aapningskvittering())
+                .setIkkesensitivtittel(request.subject())
+                .setSpraak(request.language())
                 .setVarsler(new Varsler()
                         .setSmsvarsel(getSmsvarsel(request))
                         .setEpostvarsel(getEpostvarsel(request)));
     }
 
     private Epostvarsel getEpostvarsel(MeldingsformidlerRequest request) {
-        return StringUtils.hasLength(request.getEmailAddress())
-                && StringUtils.hasLength(request.getEmailVarslingstekst())
+        return StringUtils.hasLength(request.emailAddress())
+                && StringUtils.hasLength(request.emailVarslingstekst())
                 ? new Epostvarsel()
-                .setEpostadresse(request.getEmailAddress())
-                .setVarslingstekst(request.getEmailVarslingstekst())
+                .setEpostadresse(request.emailAddress())
+                .setVarslingstekst(request.emailVarslingstekst())
                 .setRepetisjoner(Arrays.asList(0, 7))
                 : null;
     }
 
     private Smsvarsel getSmsvarsel(MeldingsformidlerRequest request) {
-        return StringUtils.hasLength(request.getMobileNumber())
-                && StringUtils.hasLength(request.getSmsVarslingstekst())
+        return StringUtils.hasLength(request.mobileNumber())
+                && StringUtils.hasLength(request.smsVarslingstekst())
                 ? new Smsvarsel()
-                .setMobiltelefonnummer(request.getMobileNumber())
-                .setVarslingstekst(request.getSmsVarslingstekst())
+                .setMobiltelefonnummer(request.mobileNumber())
+                .setVarslingstekst(request.smsVarslingstekst())
                 .setRepetisjoner(Arrays.asList(0, 7))
                 : null;
     }
 
     private Avsender getAvsender(MeldingsformidlerRequest request) {
         return new Avsender()
-                .setAvsenderidentifikator(request.getAvsenderIdentifikator())
-                .setFakturaReferanse(request.getFakturaReferanse())
+                .setAvsenderidentifikator(request.avsenderIdentifikator())
+                .setFakturaReferanse(request.fakturaReferanse())
                 .setVirksomhetsidentifikator(getVirksomhetsindikator(request));
     }
 
     private Identifikator getVirksomhetsindikator(MeldingsformidlerRequest request) {
-        Iso6523 iso6523 = Optional.ofNullable(request.getOnBehalfOf()).orElseGet(request::getSender);
+        Iso6523 iso6523 = Optional.ofNullable(request.onBehalfOf()).orElseGet(request::sender);
         return new Identifikator(iso6523.getAuthority(), iso6523.getIdentifier());
     }
 
