@@ -105,7 +105,7 @@ public final class ContentDisposition {
         List<String> parts = tokenize(contentDisposition);
 
         ContentDispositionBuilder builder = ContentDisposition.builder()
-                .type(parts.get(0));
+                .type(parts.getFirst());
 
         String filename = null;
         String name = null;

@@ -57,7 +57,7 @@ public class DpiOutSteps {
         wireMockServer.verify(1, requestPatternBuilder);
 
         List<LoggedRequest> uploaded = wireMockServer.findAll(requestPatternBuilder);
-        LoggedRequest loggedRequest = uploaded.get(0);
+        LoggedRequest loggedRequest = uploaded.getFirst();
 
         Message message = dpiClientRequestParserObjectProvider.getObject().parse(loggedRequest);
         messageSentHolder.set(message);

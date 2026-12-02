@@ -481,8 +481,8 @@ class SvarUtRestClientIT {
         List<ForsendelseStatus> statuser = client.getForsendelseStatuser(SENDER, Set.of(lest.toString()));
 
         assertThat(statuser).hasSize(3);
-        assertThat(statuser.get(0).id()).isEqualTo(lest.toString());
-        assertThat(statuser.get(0).status().getStatus()).isEqualTo(ReceiptStatus.LEST.name());
+        assertThat(statuser.getFirst().id()).isEqualTo(lest.toString());
+        assertThat(statuser.getFirst().status().getStatus()).isEqualTo(ReceiptStatus.LEST.name());
         assertThat(statuser.get(1).status()).isNull();
         assertThat(statuser.get(2).status()).isNull();
         wireMock.verify(postRequestedFor(urlEqualTo("/api/v3/kontoer/%s/forsendelser/status/sok".formatted(KONTO_ID)))

@@ -25,7 +25,7 @@ public class DigipostOutSteps {
     @Then("^an upload to Digipost is initiated with:$")
     public void anUploadToDigipostIsInitiatedWith(String expectedPayload) {
         List<String> payloads = webServicePayloadHolder.get();
-        String actualPayload = payloads.get(0);
+        String actualPayload = payloads.getFirst();
 
         XmlAssert.assertThat(hideVolatiles(actualPayload))
                 .and(hideVolatiles(expectedPayload))
