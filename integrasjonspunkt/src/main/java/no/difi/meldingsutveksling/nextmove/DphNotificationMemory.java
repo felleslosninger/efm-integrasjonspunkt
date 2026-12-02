@@ -49,8 +49,8 @@ public class DphNotificationMemory {
     private final IntegrasjonspunktProperties properties;
 
     /**
-     * The messages that have been received or rejected, but whose notifications have not been deleted yet, by HER-id
-     * and NHN message id.
+     * The messages that have been received or rejected, but whose steps are not all done, by HER-id and NHN message
+     * id.
      */
     private final Map<String, DphHandledMessage> handledMessages = new ConcurrentHashMap<>();
 
@@ -67,26 +67,72 @@ public class DphNotificationMemory {
     private final Map<String, OffsetDateTime> finishedNotifications = new ConcurrentHashMap<>();
 
     /**
-     * @return whether the notification has been handled or given up, so that it is only deleted again. It is then
+     * Remembers that the notification has been handled or given up, so that it is only deleted if it comes back.
+     */
+    void rememberFinished(Notification notification) {
+        finishedNotifications.put(notification.getNotificationId(), now());
+    }
+
+    /**
+     * Recalls whether the notification has been handled or given up, so that it is only deleted again. It is then
      * remembered for as long as it keeps coming back.
      */
-    boolean isFinished(Notification notification) {
+    boolean recallFinished(Notification notification) {
         return finishedNotifications.replace(notification.getNotificationId(), now()) != null;
     }
 
     /**
-     * Remembers that the notification has been handled, so that it is only deleted if it comes back.
+     * Remembers the message that has been received or rejected for the notification. The steps that remain get a
+     * retry period of their own.
      */
-    void finished(Notification notification) {
-        finishedNotifications.put(notification.getNotificationId(), now());
+    void rememberHandled(Integer herId, Notification notification, DphHandledMessage handled) {
+        String key = handledMessageKey(herId, notification.getRelatedMessageId());
+        handled.rememberedAs(key, now());
+        handledMessages.put(key, handled);
+        failingSince.remove(notification.getNotificationId());
+    }
+
+    /**
+     * Recalls the message that has been received or rejected for the notification, if any. It is then remembered for
+     * as long as the notification keeps coming back.
+     */
+    DphHandledMessage recallHandled(Integer herId, Notification notification) {
+        DphHandledMessage handled = handledMessages.get(handledMessageKey(herId, notification.getRelatedMessageId()));
+        if (handled != null) {
+            handled.seen(now());
+        }
+        return handled;
+    }
+
+    /**
+     * @return the handled messages of the HER-id whose notifications are not among these, e.g. because another
+     * instance deleted them
+     */
+    List<DphHandledMessage> getHandledWithoutNotification(Integer herId, List<Notification> notifications) {
+        Set<String> comeBack = new HashSet<>();
+        for (Notification notification : notifications) {
+            if (isAboutHandledMessage(notification)) {
+                comeBack.add(handledMessageKey(herId, notification.getRelatedMessageId()));
+            }
+        }
+        return handledMessages.values().stream()
+            .filter(handled -> handled.getHerId().equals(herId) && !comeBack.contains(handled.getKey()))
+            .toList();
+    }
+
+    /**
+     * Forgets the handled message, whose steps are all done.
+     */
+    void forget(DphHandledMessage handled) {
+        handledMessages.remove(handled.getKey());
     }
 
     /**
      * Remembers when the notification first failed, and logs the failure in full the first time and when giving up,
      * so that a notification that fails on every poll does not flood the log. A notification is always retried at
      * least once, and a notification that is to be retried later is not given up here, since that has been decided
-     * already. A notification that is given up is remembered as finished, and the steps of its message that are
-     * given up with it are logged.
+     * already. A notification that is given up is remembered as finished, and the remaining steps of its message are
+     * given up with it.
      *
      * @return whether the retry period is over, so that the notification is given up and deleted
      */
@@ -97,8 +143,8 @@ public class DphNotificationMemory {
         if (!firstFailure && !(e instanceof DphRetryLaterException) && isRetryPeriodOver(notification)) {
             log.error("DPH - Handling notification failed, and the retry period of {} is over. " +
                 "Giving up, the notification is deleted: notification = {}", getRetryPeriod(), notification, error);
-            logStepsGivenUp(herId, notification);
-            finished(notification);
+            giveUpRemainingSteps(herId, notification);
+            rememberFinished(notification);
             return true;
         }
         if (firstFailure && e instanceof DphRetryLaterException && DphFaults.isNotFound(error) && !isNew(notification)) {
@@ -152,51 +198,6 @@ public class DphNotificationMemory {
     }
 
     /**
-     * Remembers the message that has been received or rejected for the notification. The steps that remain get a
-     * retry period of their own.
-     */
-    void handled(Integer herId, Notification notification, DphHandledMessage handled) {
-        handledMessages.put(handledMessageKey(herId, notification.getRelatedMessageId()), handled);
-        failingSince.remove(notification.getNotificationId());
-    }
-
-    /**
-     * @return the message that has been received or rejected for the notification, if any, which is then remembered
-     * for as long as the notification keeps coming back
-     */
-    DphHandledMessage findHandled(Integer herId, Notification notification) {
-        DphHandledMessage handled = handledMessages.get(handledMessageKey(herId, notification.getRelatedMessageId()));
-        if (handled != null) {
-            handled.lastSeenAt = now();
-        }
-        return handled;
-    }
-
-    /**
-     * @return the handled messages of the HER-id whose notifications are not among these, e.g. because another
-     * instance deleted them
-     */
-    List<DphHandledMessage> getHandledWithoutNotification(Integer herId, List<Notification> notifications) {
-        Set<String> comeBack = new HashSet<>();
-        for (Notification notification : notifications) {
-            if (isAboutHandledMessage(notification)) {
-                comeBack.add(handledMessageKey(herId, notification.getRelatedMessageId()));
-            }
-        }
-        return handledMessages.entrySet().stream()
-            .filter(entry -> entry.getValue().herId.equals(herId) && !comeBack.contains(entry.getKey()))
-            .map(Map.Entry::getValue)
-            .toList();
-    }
-
-    /**
-     * Forgets the handled message, whose steps are all done.
-     */
-    void forget(DphHandledMessage handled) {
-        handledMessages.values().remove(handled);
-    }
-
-    /**
      * Forgets what is remembered about the notifications, which have been deleted.
      */
     void forgetDeleted(Integer herId, List<Notification> notifications) {
@@ -216,7 +217,7 @@ public class DphNotificationMemory {
     void forgetWhatIsTooOldToMatter() {
         OffsetDateTime limit = now().minus(getMemoryPeriod());
         handledMessages.values().removeIf(handled -> {
-            if (!handled.lastSeenAt.isBefore(limit)) {
+            if (!handled.getLastSeenAt().isBefore(limit)) {
                 return false;
             }
             logStepsGivenUp(handled, getMemoryPeriod());
@@ -234,26 +235,35 @@ public class DphNotificationMemory {
     }
 
     /**
-     * Logs the steps of a received or rejected message that are given up with its notification, e.g. an
-     * ApplicationReceipt that could not be sent within the retry period, since the sender is then never answered.
+     * Gives up the remaining steps of the message of the notification, if any, so that they are neither completed nor
+     * logged again if the notification cannot be deleted.
      */
-    private void logStepsGivenUp(Integer herId, Notification notification) {
+    private void giveUpRemainingSteps(Integer herId, Notification notification) {
         if (isAboutHandledMessage(notification)) {
-            DphHandledMessage handled = handledMessages.get(handledMessageKey(herId, notification.getRelatedMessageId()));
+            DphHandledMessage handled = handledMessages.remove(handledMessageKey(herId, notification.getRelatedMessageId()));
             if (handled != null) {
                 logStepsGivenUp(handled, getRetryPeriod());
             }
         }
     }
 
+    /**
+     * Logs each step of a received or rejected message that is given up, e.g. an ApplicationReceipt that could not
+     * be sent, since the sender is then never answered.
+     */
     private static void logStepsGivenUp(DphHandledMessage handled, Duration within) {
-        if (handled.pendingApplicationReceipt != null) {
+        if (handled.isRejected() && !handled.isRejectionRegistered()) {
+            log.error("DPH - Giving up registering the rejection of the message, which failed within {}. " +
+                "It may be rejected again if its notification comes back: incomingMessage = {}", within, handled.getMessage());
+        }
+        if (handled.hasPendingApplicationReceipt()) {
             log.error("DPH - Giving up the ApplicationReceipt of the message, which could not be sent within {}. " +
                 "The sender is not answered: incomingMessage = {}, applicationReceipt = {}",
-                within, handled.message, handled.pendingApplicationReceipt);
-        } else if (!handled.downloaded) {
+                within, handled.getMessage(), handled.getPendingApplicationReceipt());
+        }
+        if (!handled.isDownloaded()) {
             log.error("DPH - Giving up marking the message as downloaded, which failed within {}. " +
-                "It is left in MSH: incomingMessage = {}", within, handled.message);
+                "It is left in MSH: incomingMessage = {}", within, handled.getMessage());
         }
     }
 
@@ -262,7 +272,7 @@ public class DphNotificationMemory {
         return memoryPeriod.compareTo(MIN_MEMORY_PERIOD) < 0 ? MIN_MEMORY_PERIOD : memoryPeriod;
     }
 
-    private Duration getRetryPeriod() {
+    Duration getRetryPeriod() {
         return properties.getDph().getNotificationRetryPeriod();
     }
 

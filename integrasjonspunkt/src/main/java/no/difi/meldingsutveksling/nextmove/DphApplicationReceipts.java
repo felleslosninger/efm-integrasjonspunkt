@@ -37,18 +37,8 @@ public class DphApplicationReceipts {
     static boolean isApplicationReceipt(IncomingMessage incomingMessage, BusinessDocumentResponse response) {
         return incomingMessage.isAppRec()
             || response != null && response.getSbd() != null
-            && BusinessMessageType.DIALOGMELDING_KVITTERING.getType().equalsIgnoreCase(typeOf(response.getSbd()));
-    }
-
-    /**
-     * The business document of a message may lack its type.
-     */
-    private static String typeOf(StandardBusinessDocument sbd) {
-        try {
-            return sbd.getType();
-        } catch (RuntimeException e) {
-            return null;
-        }
+            && BusinessMessageType.DIALOGMELDING_KVITTERING.getType()
+                .equalsIgnoreCase(DphSbdValues.valueOrDefault(response.getSbd()::getType, null));
     }
 
     /**
@@ -119,13 +109,13 @@ public class DphApplicationReceipts {
      */
     StandardBusinessDocument createSbd(DphHandledMessage handled) {
         return sbdFactory.createNextMoveSBD(
-            NhnIdentifier.herId(handled.herId),
-            NhnIdentifier.herId(handled.message.getSenderHerId()),
-            handled.message.getBusinessDocumentId(),
+            NhnIdentifier.herId(handled.getHerId()),
+            NhnIdentifier.herId(handled.getMessage().getSenderHerId()),
+            handled.getMessage().getBusinessDocumentId(),
             null,
             properties.getDph().getReceiptProcess(),
             properties.getDph().getReceiptDocumentType(),
-            handled.pendingApplicationReceipt
+            handled.getPendingApplicationReceipt()
         );
     }
 }

@@ -110,7 +110,7 @@ class DefaultDphPollingTest {
 
     @BeforeEach
     void setUp() {
-        target = new DefaultDphPolling(clock, dphService, nextMoveQueue, dphClientService, nextMoveMessageService, properties,
+        target = new DefaultDphPolling(dphService, nextMoveQueue, dphClientService, nextMoveMessageService, properties,
             new DphNotificationMemory(clock, properties),
             new DphConversations(clock, conversationService, properties, new MessageStatusFactory(clock)),
             new DphApplicationReceipts(sbdFactory, properties));
@@ -215,7 +215,30 @@ class DefaultDphPollingTest {
         assertThat(appender.list)
             .filteredOn(event -> event.getLevel() == Level.ERROR)
             .extracting(ILoggingEvent::getFormattedMessage)
-            .anySatisfy(message -> assertThat(message).contains("Giving up the ApplicationReceipt", "The sender is not answered"));
+            .anySatisfy(message -> assertThat(message).contains("Giving up the ApplicationReceipt", "The sender is not answered"))
+            .anySatisfy(message -> assertThat(message).contains("Giving up marking the message as downloaded", "It is left in MSH"));
+    }
+
+    @Test
+    void poll_does_not_complete_the_message_again_when_its_steps_have_been_given_up() {
+        when(properties.getFeature().isEnableReceipts()).thenReturn(false);
+        when(dphClientService.getUnreadNotifications(ON_BEHALF_OF, HER_ID, DefaultDphPolling.MAX_NOTIFICATIONS_TO_FETCH))
+            .thenReturn(List.of(newMessage("ok")), List.of(newMessage("ok")), List.of());
+        givenMessage(incomingMessage("ok", false));
+        givenDialogmelding("ok");
+        when(sbdFactory.createNextMoveSBD(any(), any(), any(), any(), any(), any(), any()))
+            .thenThrow(new IllegalStateException("Service registry unavailable"));
+        doThrow(new IllegalStateException("Adapter unavailable"))
+            .when(dphClientService).deleteNotifications(ON_BEHALF_OF, List.of("notification-ok"));
+
+        target.poll();
+        clock.advance(RETRY_PERIOD.plusMinutes(1));
+        target.poll();
+        // Another instance deleted the notification
+        target.poll();
+
+        verify(sbdFactory, times(2)).createNextMoveSBD(any(), any(), any(), any(), any(), any(), any());
+        verify(dphClientService, never()).markAsDownloaded(any(), anyInt(), anyString());
     }
 
     @Test

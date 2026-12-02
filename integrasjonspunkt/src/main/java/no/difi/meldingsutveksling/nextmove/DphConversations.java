@@ -22,7 +22,6 @@ import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
-import java.util.function.Supplier;
 
 /**
  * The conversations of received DPH messages, by which a message that has been received or rejected is recognized,
@@ -43,7 +42,7 @@ public class DphConversations {
      * Whether the message with the NHN message id has been received or rejected, also by an earlier version or another
      * instance.
      */
-    boolean isHandled(String nhnMessageId) {
+    boolean isNhnMessageIdHandled(String nhnMessageId) {
         return conversationService.hasConversationWithExternalSystemReference(nhnMessageId, ConversationDirection.INCOMING);
     }
 
@@ -57,7 +56,7 @@ public class DphConversations {
      * So is a message that the sender sends again with the id of a business document that has been received or
      * rejected before, e.g. because it got no ApplicationReceipt: it is only marked as downloaded, and not answered.
      */
-    boolean isHandled(IncomingMessage incomingMessage) {
+    boolean isBusinessDocumentHandled(IncomingMessage incomingMessage) {
         return conversationService.findConversation(incomingMessage.getBusinessDocumentId())
             .filter(conversation -> conversation.getDirection() == ConversationDirection.INCOMING
                 || hasStatus(conversation, ReceiptStatus.INNKOMMENDE_MOTTATT))
@@ -85,24 +84,24 @@ public class DphConversations {
     /**
      * Registers the rejected message as an incoming conversation with the status FEIL, before it is answered, so that
      * it is recognized as handled if its notification comes back, also after a restart or on another instance. The
-     * conversation of a message sent from this integrasjonspunkt is left alone. If another instance has just handled
-     * the message, it is not answered here.
+     * conversation of a message sent from this integrasjonspunkt is left alone.
+     *
+     * @return whether the message is to be answered here, which it is not if another instance has just handled it
      */
-    void registerRejection(DphHandledMessage handled) {
-        IncomingMessage incomingMessage = handled.message;
+    boolean registerRejection(DphHandledMessage handled) {
+        IncomingMessage incomingMessage = handled.getMessage();
         String messageId = incomingMessage.getBusinessDocumentId();
         try {
             Optional<Conversation> existing = conversationService.findConversation(messageId);
             if (existing.isPresent() && existing.get().getDirection() != ConversationDirection.INCOMING) {
-                return;
+                return true;
             }
-            if (existing.isPresent() && !handled.rejectionRegistrationAttempted) {
+            if (existing.isPresent() && !handled.isRejectionRegistrationAttempted()) {
                 Conversation other = existing.get();
                 if (hasStatus(other, ReceiptStatus.FEIL) || hasStatus(other, ReceiptStatus.INNKOMMENDE_MOTTATT)) {
                     // Another instance rejected or received the message since this instance found it not handled
                     log.info("DPH message has just been handled by another instance, and is only marked as downloaded: incomingMessage = {}", incomingMessage);
-                    handled.pendingApplicationReceipt = null;
-                    return;
+                    return false;
                 }
                 // Another instance began to reject the message, but has not finished, e.g. because it stopped: the
                 // rejection is finished and answered here, in case nobody else does
@@ -114,7 +113,7 @@ public class DphConversations {
                 // Set before the conversation is created, so that it is taken as this instance's on the next try. If
                 // creating it fails without creating it, and another instance rejects the message before then, both
                 // answer it: like two instances rejecting it at the same time.
-                handled.rejectionRegistrationAttempted = true;
+                handled.rejectionRegistrationAttempted();
                 conversation = conversationService.registerConversation(rejectedMessage(handled));
             }
             if (conversation != null && conversation.getExternalSystemReference() == null) {
@@ -122,7 +121,8 @@ public class DphConversations {
                 conversationService.save(conversation);
             }
             conversationService.registerStatus(messageId, ReceiptStatus.FEIL,
-                "Message was rejected when received: " + handled.rejectionError.getText());
+                "Message was rejected when received: " + handled.getRejectionError().getText());
+            return true;
         } catch (RuntimeException e) {
             if (DphFaults.isDatabaseUnavailable(e)) {
                 throw e;
@@ -130,36 +130,28 @@ public class DphConversations {
             // E.g. an id too long for the database: the sender is answered anyway
             log.warn("DPH - Registering the rejected message failed. It is answered anyway, but it may be rejected again " +
                 "if its notification comes back after a restart: incomingMessage = {}", incomingMessage, e);
+            return true;
         }
     }
 
     private RejectedMessage rejectedMessage(DphHandledMessage handled) {
-        IncomingMessage incomingMessage = handled.message;
+        IncomingMessage incomingMessage = handled.getMessage();
         String messageId = incomingMessage.getBusinessDocumentId();
-        StandardBusinessDocument sbd = handled.sbd;
-        String defaultDocumentType = handled.applicationReceipt
+        StandardBusinessDocument sbd = handled.getSbd();
+        String defaultDocumentType = handled.isApplicationReceipt()
             ? properties.getDph().getReceiptDocumentType()
             : properties.getDph().getDialogmeldingDocumentType();
         // The business document of a rejected message may lack any of these
         return new RejectedMessage(
-            sbd != null ? valueOrDefault(sbd::getConversationId, messageId) : messageId,
+            sbd != null ? DphSbdValues.valueOrDefault(sbd::getConversationId, messageId) : messageId,
             messageId,
             NhnIdentifier.herId(incomingMessage.getSenderHerId()),
-            NhnIdentifier.herId(handled.herId),
-            sbd != null ? valueOrDefault(sbd::getProcess, properties.getDph().getNhnProcess()) : properties.getDph().getNhnProcess(),
-            sbd != null ? valueOrDefault(sbd::getDocumentType, defaultDocumentType) : defaultDocumentType,
+            NhnIdentifier.herId(handled.getHerId()),
+            sbd != null ? DphSbdValues.valueOrDefault(sbd::getProcess, properties.getDph().getNhnProcess()) : properties.getDph().getNhnProcess(),
+            sbd != null ? DphSbdValues.valueOrDefault(sbd::getDocumentType, defaultDocumentType) : defaultDocumentType,
             ConversationDirection.INCOMING,
             ServiceIdentifier.DPH,
             OffsetDateTime.now(clock).plusHours(properties.getDph().getDefaultTtlHours()));
-    }
-
-    private static String valueOrDefault(Supplier<String> value, String defaultValue) {
-        try {
-            String v = value.get();
-            return v != null ? v : defaultValue;
-        } catch (RuntimeException e) {
-            return defaultValue;
-        }
     }
 
     /**

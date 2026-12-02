@@ -26,9 +26,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
-import java.time.Clock;
-import java.time.Duration;
-import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -87,7 +84,6 @@ public class DefaultDphPolling implements DphPolling {
      */
     static final int MAX_NOTIFICATIONS_TO_FETCH = 1000;
 
-    private final Clock clock;
     private final DphService dphService;
     private final NextMoveQueue nextMoveQueue;
     private final DphClientService dphClientService;
@@ -151,7 +147,7 @@ public class DefaultDphPolling implements DphPolling {
         List<Notification> finished = new ArrayList<>();
         int newlyFinished = 0;
         for (Notification notification : notifications) {
-            if (memory.isFinished(notification)) {
+            if (memory.recallFinished(notification)) {
                 log.debug("DPH - Deleting notification that has been handled or given up again: notification = {}", notification);
                 finished.add(notification);
             } else if (handleOrGiveUp(onBehalfOf, herId, notification)) {
@@ -169,7 +165,7 @@ public class DefaultDphPolling implements DphPolling {
     private boolean handleOrGiveUp(Iso6523 onBehalfOf, Integer herId, Notification notification) {
         try {
             handleNotification(onBehalfOf, herId, notification);
-            memory.finished(notification);
+            memory.rememberFinished(notification);
             return true;
         } catch (Exception e) {
             return memory.registerFailure(herId, notification, e);
@@ -201,14 +197,13 @@ public class DefaultDphPolling implements DphPolling {
             try {
                 complete(onBehalfOf, handled);
                 memory.forget(handled);
-                log.debug("DPH message completed after its notification was deleted: incomingMessage = {}", handled.message);
+                log.debug("DPH message completed after its notification was deleted: incomingMessage = {}", handled.getMessage());
             } catch (Exception e) {
-                if (handled.completionFailureLogged) {
-                    log.debug("DPH - Completing message failed again, it is retried on the next poll: incomingMessage = {}", handled.message);
-                } else {
-                    handled.completionFailureLogged = true;
+                if (handled.completionFailedForTheFirstTime()) {
                     log.warn("DPH - Completing message whose notification has been deleted failed. It is retried on every poll " +
-                        "for up to {}: incomingMessage = {}", memory.getMemoryPeriod(), handled.message, e);
+                        "for up to {}: incomingMessage = {}", memory.getMemoryPeriod(), handled.getMessage(), e);
+                } else {
+                    log.debug("DPH - Completing message failed again, it is retried on the next poll: incomingMessage = {}", handled.getMessage());
                 }
             }
         }
@@ -236,13 +231,13 @@ public class DefaultDphPolling implements DphPolling {
             return;
         }
 
-        DphHandledMessage handled = memory.findHandled(herId, notification);
+        DphHandledMessage handled = memory.recallHandled(herId, notification);
         if (handled != null) {
-            log.debug("DPH message has already been handled, only the remaining steps are retried: incomingMessage = {}", handled.message);
+            log.debug("DPH message has already been handled, only the remaining steps are retried: incomingMessage = {}", handled.getMessage());
             complete(onBehalfOf, handled);
             return;
         }
-        if (conversations.isHandled(messageId)) {
+        if (conversations.isNhnMessageIdHandled(messageId)) {
             // E.g. a notification that MSH sends again, up to days later, when the HER-id gets a new MSH
             // configuration: the message has been received or rejected, also by an earlier version or another
             // instance, so MSH is not asked for it, which may no longer have it. It is marked as downloaded, in
@@ -255,10 +250,10 @@ public class DefaultDphPolling implements DphPolling {
             markAsDownloaded(onBehalfOf, herId, messageId, notification);
             return;
         }
-        Optional<DphHandledMessage> received = receiveOrReject(onBehalfOf, herId, notification, messageId);
-        if (received.isPresent()) {
-            memory.handled(herId, notification, received.get());
-            complete(onBehalfOf, received.get());
+        Optional<DphHandledMessage> receivedOrRejected = receiveOrReject(onBehalfOf, herId, notification, messageId);
+        if (receivedOrRejected.isPresent()) {
+            memory.rememberHandled(herId, notification, receivedOrRejected.get());
+            complete(onBehalfOf, receivedOrRejected.get());
         }
     }
 
@@ -271,9 +266,9 @@ public class DefaultDphPolling implements DphPolling {
             return Optional.empty();
         }
         IncomingMessage incomingMessage = found.get();
-        if (conversations.isHandled(incomingMessage)) {
+        if (conversations.isBusinessDocumentHandled(incomingMessage)) {
             log.info("DPH message has already been received or rejected, and is only marked as downloaded: incomingMessage = {}", incomingMessage);
-            return Optional.of(onlyToBeMarkedAsDownloaded(herId, incomingMessage));
+            return Optional.of(DphHandledMessage.onlyToBeMarkedAsDownloaded(herId, incomingMessage));
         }
         return receive(onBehalfOf, herId, notification, incomingMessage);
     }
@@ -321,22 +316,22 @@ public class DefaultDphPolling implements DphPolling {
         } finally {
             closeAsic(response);
         }
-        return Optional.of(received(herId, incomingMessage, response, result));
+        return Optional.of(toReceivedMessage(herId, incomingMessage, response, result));
     }
 
-    private DphHandledMessage received(Integer herId, IncomingMessage incomingMessage, BusinessDocumentResponse response, EnqueueResult result) {
+    private DphHandledMessage toReceivedMessage(Integer herId, IncomingMessage incomingMessage, BusinessDocumentResponse response, EnqueueResult result) {
         warnIfIdsDiffer(incomingMessage, response.getSbd());
         if (result == EnqueueResult.DUPLICATE) {
             // Another instance received the message at the same time, and answers it
             log.info("DPH message has just been received by another instance, and is only marked as downloaded: incomingMessage = {}", incomingMessage);
-            return onlyToBeMarkedAsDownloaded(herId, incomingMessage);
+            return DphHandledMessage.onlyToBeMarkedAsDownloaded(herId, incomingMessage);
         }
 
         // The message is received, so nothing that fails from here on may reject it
         conversations.saveNhnMessageId(incomingMessage);
         DialogmeldingKvitteringMessage applicationReceipt = applicationReceipts.forReceived(incomingMessage,
             DphApplicationReceipts.isApplicationReceipt(incomingMessage, response), result == EnqueueResult.EXPIRED);
-        return new DphHandledMessage(herId, incomingMessage, applicationReceipt, now());
+        return DphHandledMessage.received(herId, incomingMessage, applicationReceipt);
     }
 
     /**
@@ -355,7 +350,7 @@ public class DefaultDphPolling implements DphPolling {
             retryOrGiveUpErrorNotInMessage(notification, incomingMessage, e);
             return Optional.empty();
         }
-        return Optional.of(rejected(herId, incomingMessage, response, e));
+        return Optional.of(toRejectedMessage(herId, incomingMessage, response, e));
     }
 
     /**
@@ -368,7 +363,7 @@ public class DefaultDphPolling implements DphPolling {
         }
         if (memory.isRetryPeriodOver(notification)) {
             log.error("DPH - The business document has not been found in MSH within the retry period of {}. " +
-                "The message is not rejected, and the notification is deleted: incomingMessage = {}", getRetryPeriod(), incomingMessage, e);
+                "The message is not rejected, and the notification is deleted: incomingMessage = {}", memory.getRetryPeriod(), incomingMessage, e);
         } else {
             log.warn("DPH - The business document of the message has not been found in MSH, and the notification " +
                 "is old. The message has probably been received already, so it is not rejected, and the notification " +
@@ -386,27 +381,17 @@ public class DefaultDphPolling implements DphPolling {
         }
         log.error("DPH - Receiving the message has failed within the retry period of {} because of an error that is not in " +
             "the message. It is neither rejected nor marked as downloaded, so it is left in MSH, and the notification is deleted. " +
-            "The message must be followed up manually: incomingMessage = {}", getRetryPeriod(), incomingMessage, e);
+            "The message must be followed up manually: incomingMessage = {}", memory.getRetryPeriod(), incomingMessage, e);
     }
 
-    private DphHandledMessage rejected(Integer herId, IncomingMessage incomingMessage, BusinessDocumentResponse response, Exception e) {
+    private DphHandledMessage toRejectedMessage(Integer herId, IncomingMessage incomingMessage, BusinessDocumentResponse response, Exception e) {
         KvitteringStatusMessage error = DphApplicationReceipts.rejectionError(incomingMessage, e);
         // The adapter tells an invalid ApplicationReceipt, which MSH may not have flagged as one
-        boolean applicationReceipt = DphApplicationReceipts.isApplicationReceipt(incomingMessage, response)
+        boolean isApplicationReceipt = DphApplicationReceipts.isApplicationReceipt(incomingMessage, response)
             || DphFaults.findFault(e).isInvalidApplicationReceipt();
-        DphHandledMessage rejected = new DphHandledMessage(herId, incomingMessage,
-            applicationReceipts.forRejected(incomingMessage, applicationReceipt, error), now());
-        rejected.rejectionError = error;
-        rejected.applicationReceipt = applicationReceipt;
-        rejected.sbd = response != null ? response.getSbd() : null;
-        return rejected;
-    }
-
-    /**
-     * A message that has been received or rejected before, also by another instance, which has answered it.
-     */
-    private DphHandledMessage onlyToBeMarkedAsDownloaded(Integer herId, IncomingMessage incomingMessage) {
-        return new DphHandledMessage(herId, incomingMessage, null, now());
+        DialogmeldingKvitteringMessage applicationReceipt = applicationReceipts.forRejected(incomingMessage, isApplicationReceipt, error);
+        return DphHandledMessage.rejected(herId, incomingMessage, applicationReceipt, error, isApplicationReceipt,
+            response != null ? response.getSbd() : null);
     }
 
     /**
@@ -414,16 +399,18 @@ public class DefaultDphPolling implements DphPolling {
      * that is done is not repeated if the notification comes back.
      */
     private void complete(Iso6523 onBehalfOf, DphHandledMessage handled) {
-        if (handled.rejectionError != null && !handled.rejectionRegistered) {
-            conversations.registerRejection(handled);
-            handled.rejectionRegistered = true;
+        if (handled.isRejected() && !handled.isRejectionRegistered()) {
+            if (!conversations.registerRejection(handled)) {
+                handled.answered();
+            }
+            handled.rejectionRegistered();
         }
-        if (handled.pendingApplicationReceipt != null) {
+        if (handled.hasPendingApplicationReceipt()) {
             sendApplicationReceipt(handled);
         }
-        if (!handled.downloaded) {
-            markAsDownloaded(onBehalfOf, handled.herId, handled.message.getId(), handled.message);
-            handled.downloaded = true;
+        if (!handled.isDownloaded()) {
+            markAsDownloaded(onBehalfOf, handled.getHerId(), handled.getMessage().getId(), handled.getMessage());
+            handled.markedAsDownloaded();
         }
     }
 
@@ -431,11 +418,11 @@ public class DefaultDphPolling implements DphPolling {
      * The outgoing message is created once, so that it is not created again if sending it fails.
      */
     private void sendApplicationReceipt(DphHandledMessage handled) {
-        if (handled.applicationReceiptMessage == null) {
-            handled.applicationReceiptMessage = nextMoveMessageService.createMessage(applicationReceipts.createSbd(handled));
+        if (handled.getApplicationReceiptMessage() == null) {
+            handled.applicationReceiptCreated(nextMoveMessageService.createMessage(applicationReceipts.createSbd(handled)));
         }
-        nextMoveMessageService.sendMessage(handled.applicationReceiptMessage);
-        handled.pendingApplicationReceipt = null;
+        nextMoveMessageService.sendMessage(handled.getApplicationReceiptMessage());
+        handled.answered();
     }
 
     /**
@@ -565,13 +552,5 @@ public class DefaultDphPolling implements DphPolling {
         }
         log.info("Skipping ApplicationReceipt since difi.move.feature.enable-receipts=false");
         return EnqueueResult.STATUS;
-    }
-
-    private Duration getRetryPeriod() {
-        return properties.getDph().getNotificationRetryPeriod();
-    }
-
-    private OffsetDateTime now() {
-        return OffsetDateTime.now(clock);
     }
 }
