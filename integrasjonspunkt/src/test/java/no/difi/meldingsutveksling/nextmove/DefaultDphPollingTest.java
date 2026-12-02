@@ -110,8 +110,10 @@ class DefaultDphPollingTest {
 
     @BeforeEach
     void setUp() {
-        target = new DefaultDphPolling(clock, dphService, sbdFactory, nextMoveQueue, dphClientService,
-            conversationService, nextMoveMessageService, properties, new MessageStatusFactory(clock));
+        target = new DefaultDphPolling(clock, dphService, nextMoveQueue, dphClientService, nextMoveMessageService, properties,
+            new DphNotificationMemory(clock, properties),
+            new DphConversations(clock, conversationService, properties, new MessageStatusFactory(clock)),
+            new DphApplicationReceipts(sbdFactory, properties));
 
         lenient().when(properties.getDph().getHerIds()).thenReturn(List.of(HER_ID));
         lenient().when(properties.getDph().getNotificationRetryPeriod()).thenReturn(RETRY_PERIOD);
@@ -197,7 +199,7 @@ class DefaultDphPollingTest {
         givenDialogmelding("ok");
         when(sbdFactory.createNextMoveSBD(any(), any(), any(), any(), any(), any(), any()))
             .thenThrow(new IllegalStateException("Service registry unavailable"));
-        Logger logger = (Logger) LoggerFactory.getLogger(DefaultDphPolling.class);
+        Logger logger = (Logger) LoggerFactory.getLogger(DphNotificationMemory.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
@@ -618,7 +620,7 @@ class DefaultDphPollingTest {
         DialogmeldingKvitteringMessage appRec = captureApplicationReceipt();
         assertThat(appRec.getStatus()).isEqualTo(DialogmeldingKvitteringStatus.REJECTED);
         assertThat(appRec.getMessages()).singleElement()
-            .satisfies(m -> assertThat(m.getText()).isEqualTo(DefaultDphPolling.EXPIRED_TEXT));
+            .satisfies(m -> assertThat(m.getText()).isEqualTo(DphApplicationReceipts.EXPIRED_TEXT));
         verify(dphClientService).markAsDownloaded(ON_BEHALF_OF, HER_ID, "expired");
     }
 
@@ -1467,33 +1469,33 @@ class DefaultDphPollingTest {
 
     @Test
     void isFaultInMessage_tells_faults_in_the_message_from_other_errors() {
-        assertThat(DefaultDphPolling.isFaultInMessage(adapterFindsInvalid(
+        assertThat(DphFaults.isFaultInMessage(adapterFindsInvalid(
             FeilmeldingForApplikasjonskvittering.UGYLDIG_XML, DphException.INVALID_MESSAGE))).isTrue();
-        assertThat(DefaultDphPolling.isFaultInMessage(adapterFindsInvalid(
+        assertThat(DphFaults.isFaultInMessage(adapterFindsInvalid(
             FeilmeldingForApplikasjonskvittering.VALIDERINGSFEIL_XML, DphException.INVALID_APPLICATION_RECEIPT))).isTrue();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException("X99", "Rejected by MSH", 422, null, null))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException("E21", "Bad gateway", 502, DphException.INVALID_MESSAGE, null))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(invalidDocument())).isTrue();
-        assertThat(DefaultDphPolling.isFaultInMessage(new InvalidBusinessDocumentException(FeilmeldingForApplikasjonskvittering.ANNEN_FEIL,
+        assertThat(DphFaults.isFaultInMessage(new DphException("X99", "Rejected by MSH", 422, null, null))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException("E21", "Bad gateway", 502, DphException.INVALID_MESSAGE, null))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(invalidDocument())).isTrue();
+        assertThat(DphFaults.isFaultInMessage(new InvalidBusinessDocumentException(FeilmeldingForApplikasjonskvittering.ANNEN_FEIL,
             new IllegalArgumentException("Deserializing from JSON to SBD failed")))).isTrue();
-        assertThat(DefaultDphPolling.isFaultInMessage(new IllegalStateException("Wrapped", invalidDocument()))).isTrue();
+        assertThat(DphFaults.isFaultInMessage(new IllegalStateException("Wrapped", invalidDocument()))).isTrue();
 
         // Between the integrasjonspunkt and the adapter
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.SIGNATURFEIL,
+        assertThat(DphFaults.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.SIGNATURFEIL,
             new IllegalStateException("Signature does not match")))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.UGYLIG_SERTIFIKAT))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.ANNEN_FEIL))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException("E21", "Invalid input", 400))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException("E21", "Unauthorized", 401))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DphException("E21", "Too many requests", 429))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.UGYLIG_SERTIFIKAT))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException(FeilmeldingForApplikasjonskvittering.ANNEN_FEIL))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException("E21", "Invalid input", 400))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException("E21", "Unauthorized", 401))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DphException("E21", "Too many requests", 429))).isFalse();
         // From the adapter, also when MSH answers with data the adapter cannot read
-        assertThat(DefaultDphPolling.isFaultInMessage(serverError())).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(Exceptions.retryExhausted("Retries exhausted", serverError()))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(serverError())).isFalse();
+        assertThat(DphFaults.isFaultInMessage(Exceptions.retryExhausted("Retries exhausted", serverError()))).isFalse();
         // Network and database
-        assertThat(DefaultDphPolling.isFaultInMessage(new IllegalStateException("Read timed out", new SocketTimeoutException()))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DataIntegrityViolationException("Duplicate"))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new DataAccessResourceFailureException("Database unavailable"))).isFalse();
-        assertThat(DefaultDphPolling.isFaultInMessage(new IllegalArgumentException("Unknown BusinessMessageType"))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new IllegalStateException("Read timed out", new SocketTimeoutException()))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DataIntegrityViolationException("Duplicate"))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new DataAccessResourceFailureException("Database unavailable"))).isFalse();
+        assertThat(DphFaults.isFaultInMessage(new IllegalArgumentException("Unknown BusinessMessageType"))).isFalse();
     }
 
     private void givenNotifications(Notification... notifications) {
