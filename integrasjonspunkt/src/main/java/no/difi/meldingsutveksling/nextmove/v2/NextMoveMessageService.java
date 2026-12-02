@@ -42,7 +42,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static no.difi.meldingsutveksling.NextMoveConsts.ARKIVMELDING_FILE;
@@ -187,7 +186,7 @@ public class NextMoveMessageService {
                 .mimeType(getMimeType(f.getMimetype(), f.getFilename()))
                 .title(f.getTitle())
                 .resource(getResource(msg, f))
-                .build()).collect(Collectors.toList());
+                .build()).toList();
     }
 
     private Resource getResource(NextMoveMessage msg, BusinessMessageFile f) {

@@ -272,7 +272,7 @@ public class NextMoveValidator {
 
             List<String> missingFiles = arkivmeldingFiles.stream()
                 .filter(p -> !messageFilenames.contains(p))
-                .collect(Collectors.toList());
+                .toList();
 
             if (!missingFiles.isEmpty()) {
                 throw new MissingArkivmeldingFileException(String.join(",", missingFiles));

@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -118,7 +117,7 @@ public class AltinnOutSteps {
         actualList.addAll(zipContent.getFiles().stream()
                 .map(Document::getFilename)
                 .map(Collections::singletonList)
-                .collect(Collectors.toList())
+                .toList()
         );
 
         DataTable actualTable = DataTable.create(actualList);

@@ -14,7 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 @Service
 @ConditionalOnProperty(name = "difi.move.feature.enableDPV", havingValue = "true")
@@ -32,7 +31,7 @@ public class AltinnDPVService {
         InitializeCorrespondencesExt correspondence = correspondenceCreatorService.create(
             message,
             null,
-            files.stream().map(FileUploadRequest::getBusinessMessageFile).collect(Collectors.toList()));
+            files.stream().map(FileUploadRequest::getBusinessMessageFile).toList());
 
         // selv om den er String i koden skal den inneholde en UUID (ingen andre steder i kodebasen wrapper
         // tilsvarende UUID.fromString-kall i try/catch, alle stoler på den samme oppstrøms bean-valideringen)

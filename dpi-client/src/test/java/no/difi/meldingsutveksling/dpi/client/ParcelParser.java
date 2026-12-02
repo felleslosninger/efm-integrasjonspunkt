@@ -14,7 +14,6 @@ import org.springframework.core.io.Resource;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 @RequiredArgsConstructor
 public class ParcelParser {
@@ -38,7 +37,7 @@ public class ParcelParser {
                 .mainDocument(getDocument(documents, manifest.getHoveddokument()))
                 .attachments(manifest.getVedleggs().stream()
                         .map(p -> getDocument(documents, p))
-                        .collect(Collectors.toList()))
+                        .toList())
                 .build();
     }
 

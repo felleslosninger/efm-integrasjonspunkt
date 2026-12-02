@@ -195,7 +195,7 @@ public class SimilarToXmlPattern extends StringValuePattern {
         }
 
         private static Iterable<Node> sort(Iterable<Node> nodes) {
-            return StreamSupport.stream(nodes.spliterator(), false).sorted(COMPARATOR).collect(Collectors.toList());
+            return StreamSupport.stream(nodes.spliterator(), false).sorted(COMPARATOR).toList();
         }
 
         private static final Comparator<Node> COMPARATOR = Comparator.comparing(Node::getLocalName);

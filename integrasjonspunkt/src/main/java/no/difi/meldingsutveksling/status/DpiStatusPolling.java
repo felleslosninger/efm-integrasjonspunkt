@@ -12,7 +12,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
 import static java.util.stream.Collectors.collectingAndThen;
@@ -50,7 +49,7 @@ public class DpiStatusPolling {
             List<Future<?>> futures = getMpcIdList()
                     .stream()
                     .map(this::submitHandleReceipts)
-                    .collect(Collectors.toList());
+                    .toList();
 
             for (Future<?> future : futures) {
                 // Waits for the async handleReceipts to complete in order to avoid the schedule to fire again and cause

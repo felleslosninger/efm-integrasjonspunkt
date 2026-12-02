@@ -15,7 +15,6 @@ import jakarta.validation.ConstraintViolationException;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -48,7 +47,7 @@ public class IntegrasjonspunktErrorAttributes extends DefaultErrorAttributes {
     private void addErrorMessage(Map<String, Object> errorAttributes, ConstraintViolationException error) {
         errorAttributes.put("errors", error.getConstraintViolations().stream()
                 .map(this::getObjectError)
-                .collect(Collectors.toList())
+                .toList()
         );
     }
 

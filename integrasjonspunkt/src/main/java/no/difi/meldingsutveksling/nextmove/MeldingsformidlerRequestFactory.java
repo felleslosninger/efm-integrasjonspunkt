@@ -25,7 +25,6 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Predicate;
-import java.util.stream.Collectors;
 
 import static io.vavr.Predicates.not;
 
@@ -118,7 +117,7 @@ public class MeldingsformidlerRequestFactory {
             .filter(p -> p.getPrimaryDocument() == Boolean.FALSE)
             .filter(not(isMetadataFile(nextMoveMessage)))
             .map(p -> getDocument(nextMoveMessage, p))
-            .collect(Collectors.toList());
+            .toList();
     }
 
     @NotNull
