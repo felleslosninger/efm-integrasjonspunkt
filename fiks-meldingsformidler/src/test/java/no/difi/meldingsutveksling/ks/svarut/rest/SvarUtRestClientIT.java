@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.api.OptionalCryptoMessagePersister;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
@@ -32,11 +33,14 @@ import no.ks.svarut.klient.SvarUtKlientException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
@@ -276,8 +280,17 @@ class SvarUtRestClientIT {
             logger.detachAppender(appender);
         }
 
-        assertThat(appender.list).hasSize(1);
-        ILoggingEvent event = appender.list.getFirst();
+        assertThat(appender.list).hasSize(2);
+
+        // Arkivmeldingen logges først, som avsender leverte den
+        ILoggingEvent arkivmeldingEvent = appender.list.getFirst();
+        assertThat(arkivmeldingEvent.getLevel()).isEqualTo(Level.DEBUG);
+        assertThat(arkivmeldingEvent.getArgumentArray()[0]).isEqualTo(MESSAGE_ID);
+        assertThat(arkivmeldingEvent.getArgumentArray()[1])
+            .isEqualTo(new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8));
+        assertThat(arkivmeldingEvent.getFormattedMessage()).doesNotContain("PDF-innhold", "TXT-innhold");
+
+        ILoggingEvent event = appender.list.get(1);
         assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
         assertThat(event.getArgumentArray()[0]).isEqualTo(MESSAGE_ID);
         // Det som logges skal være det samme som sendes til SvarUt
@@ -285,6 +298,59 @@ class SvarUtRestClientIT {
         assertThat(OBJECT_MAPPER.readTree((String) event.getArgumentArray()[1]))
             .isEqualTo(OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString()));
         assertThat(event.getFormattedMessage()).doesNotContain("PDF-innhold", "TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_debugEnabled_failingArkivmeldingLogDoesNotStopSending() throws Exception {
+        UUID forsendelseId = UUID.randomUUID();
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+        // Arkivmeldingen leses først for loggingen, deretter for kryptering av vedlegget og for mappingen
+        given(persister.read(MESSAGE_ID, "arkivmelding.xml"))
+            .willThrow(new IOException("read failed"))
+            .willReturn(new ClassPathResource("svarut-rest/arkivmelding.xml"), new ClassPathResource("svarut-rest/arkivmelding.xml"));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+
+        try {
+            assertThat(client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+                .isEqualTo(forsendelseId.toString());
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        // Bare forsendelsen er logget
+        assertThat(appender.list).singleElement()
+            .satisfies(e -> assertThat(e.getMessage()).startsWith("Sending forsendelse to SvarUt"));
+    }
+
+    @Test
+    void sendMessage_debugEnabled_logsArkivmeldingWhenMappingFails() throws Exception {
+        given(serviceRegistry.getInfoRecord(RECEIVER)).willThrow(new IllegalStateException("mapping failed"));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+
+        try {
+            assertThatExceptionOfType(IllegalStateException.class)
+                .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)));
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).singleElement()
+            .satisfies(e -> assertThat(e.getArgumentArray()[1])
+                .isEqualTo(new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8)));
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
     }
 
     @Test
@@ -309,33 +375,56 @@ class SvarUtRestClientIT {
     }
 
     @Test
-    void sendMessage_rejectedBySvarUt_throwsExceptionWithErrorMessage() {
+    void sendMessage_rejectedBySvarUt_interruptsQueueWithErrorMessage() {
+        stubSendError(400, "Bad Request", "Mottaker 910076787 finnes ikke", "MOTTAKER_FINNES_IKKE", "{\"mottaker\": \"910076787\"}");
+
+        // QueueInterruptException gjør at meldingen får status FEIL med en gang i stedet for å bli forsøkt på nytt
+        assertThatExceptionOfType(QueueInterruptException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessage("SvarUt rejected the forsendelse: Status 400: Mottaker 910076787 finnes ikke"
+                + " (errorCode=MOTTAKER_FINNES_IKKE) (errorDetails={mottaker=910076787})"
+                + " (errorId=6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f)");
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {400, 413, 415, 422})
+    void sendMessage_forsendelseRejectedBySvarUt_interruptsQueue(int status) {
+        stubSendError(status, "Rejected",
+            "mottaker.adresse.adresselinje1: size must be between 1 and 70, mottaker.adresse.postnummer: size must be between 1 and 20",
+            null, "{}");
+
+        assertThatExceptionOfType(QueueInterruptException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessageStartingWith("SvarUt rejected the forsendelse: Status %d: mottaker.adresse.adresselinje1: size must be between 1 and 70".formatted(status))
+            .withMessageNotContaining("errorDetails");
+    }
+
+    /**
+     * Feil i konfigurasjon/tilgang, duplikater, rate limiting og serverfeil avbryter ikke køen, slik at meldingen
+     * forsøkes sendt på nytt.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403, 404, 405, 408, 409, 429, 500, 503})
+    void sendMessage_otherErrorFromSvarUt_doesNotInterruptQueue(int status) {
+        stubSendError(status, "Error", "Prøv igjen senere", null, "{}");
+
+        assertThatExceptionOfType(SvarUtKlientException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessage("Status %d: Prøv igjen senere".formatted(status))
+            .satisfies(e -> assertThat(e.getErrorMessage().getErrorId()).isEqualTo(UUID.fromString("6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f")));
+    }
+
+    @Test
+    void sendMessage_errorWithoutStatusInBody_doesNotInterruptQueue() {
         wireMock.stubFor(post(sendPath())
             .willReturn(aResponse()
                 .withStatus(400)
                 .withHeader("Content-Type", "application/json")
-                .withBody("""
-                    {
-                      "timestamp": 1761638400000,
-                      "status": 400,
-                      "error": "Bad Request",
-                      "errorId": "6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
-                      "path": "/api/v3/kontoer/%s/forsendelser/organisasjon",
-                      "originalPath": "/api/v3/kontoer/%s/forsendelser/organisasjon",
-                      "message": "Mottaker 910076787 finnes ikke",
-                      "errorCode": "MOTTAKER_FINNES_IKKE",
-                      "errorDetails": {"mottaker": "910076787"}
-                    }
-                    """.formatted(KONTO_ID, KONTO_ID))));
+                .withBody("{\"message\": \"Ukjent feil\"}")));
 
-        assertThatExceptionOfType(SvarUtKlientException.class)
+        assertThatExceptionOfType(RuntimeException.class)
             .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
-            .withMessage("Status 400: Mottaker 910076787 finnes ikke")
-            .satisfies(e -> {
-                assertThat(e.getErrorMessage().getErrorCode()).isEqualTo("MOTTAKER_FINNES_IKKE");
-                assertThat(e.getErrorMessage().getErrorId()).isEqualTo(UUID.fromString("6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"));
-                assertThat(e.getErrorMessage().getErrorDetails()).containsEntry("mottaker", "910076787");
-            });
+            .isNotInstanceOf(QueueInterruptException.class);
     }
 
     @Test
@@ -348,7 +437,31 @@ class SvarUtRestClientIT {
 
         assertThatExceptionOfType(RuntimeException.class)
             .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
-            .withMessageContaining("502 Bad Gateway");
+            .withMessageContaining("502 Bad Gateway")
+            .isNotInstanceOf(QueueInterruptException.class);
+    }
+
+    private static void stubSendError(int status, String error, String message, String errorCode, String errorDetails) {
+        wireMock.stubFor(post(sendPath())
+            .willReturn(aResponse()
+                .withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                // Jetty krever WWW-Authenticate ved 401
+                .withHeader("WWW-Authenticate", "Bearer")
+                .withBody("""
+                    {
+                      "timestamp": 1761638400000,
+                      "status": %d,
+                      "error": "%s",
+                      "errorId": "6f1c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+                      "path": "/api/v3/kontoer/%s/forsendelser/organisasjon",
+                      "originalPath": "/api/v3/kontoer/%s/forsendelser/organisasjon",
+                      "message": "%s",
+                      "errorCode": %s,
+                      "errorDetails": %s
+                    }
+                    """.formatted(status, error, KONTO_ID, KONTO_ID, message,
+                    errorCode == null ? "null" : "\"" + errorCode + "\"", errorDetails))));
     }
 
     @Test
