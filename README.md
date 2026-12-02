@@ -30,6 +30,18 @@ Under [test/java/no/difi/meldingsutveksling/databases](integrasjonspunkt/src/tes
 finnes det tester som starter de ulike databasene med Testcontainers og gjør noen enkle sjekker på at tabeller og sekvenser
 er opprettet korrekt.  Disse er såpass tunge at de er `@Disabled` som default, men kan kjøres manuelt ved behov. 
 
+## MS SQL Server og `sendStringParametersAsUnicode`
+Tekstkolonnene i databasen er `varchar`, mens JDBC-driveren for MS SQL Server som standard sender strengparametere
+som `nvarchar`. Med en SQL-kollasjon som `SQL_Latin1_General_CP1_CI_AS` kan SQL Server da ikke bruke indeksene ved
+oppslag på f.eks. `message_id`, og leser hele indeksen istedenfor. Integrasjonspunktet setter derfor
+`sendStringParametersAsUnicode=false` automatisk når `difi.datasource.url` starter med `jdbc:sqlserver:`.
+Er egenskapen allerede satt i URL-en, brukes den verdien.
+
+Med `false` konverterer driveren tekst til databasens tegnsett, og tegn som mangler der blir `?`. Tekst i
+`@Lob`-felt (meldingsinnholdet i `next_move_message.sbd` og kvitteringer) sendes derfor fortsatt som Unicode
+(`SqlServerUnicodeClobTypeContributor`). Med en UTF-8-kollasjon (f.eks. `Latin1_General_100_CI_AS_SC_UTF8`)
+bevares alle tegn. Se `MSSQLDatabaseIT` for målinger av spørreplaner og lagret tekst.
+
 ## Bygge dockerbilde lokalt:
 Stå i roten av prosjektet og kjør kommandoene:
 ```bash
