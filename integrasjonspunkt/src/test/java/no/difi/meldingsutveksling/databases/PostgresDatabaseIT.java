@@ -59,4 +59,12 @@ public class PostgresDatabaseIT {
         assertThat(result).contains(CommonDatabase.TABLES);
     }
 
+    @Test
+    void verify_conversation_has_index_on_external_system_reference() {
+        var result = entityManager
+            .createNativeQuery("SELECT indexname FROM pg_indexes WHERE tablename = 'conversation' AND indexdef LIKE '%(external_system_reference)%'", String.class)
+            .getResultList();
+        assertThat(result).hasSize(1);
+    }
+
 }
