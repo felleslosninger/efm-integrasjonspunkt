@@ -36,6 +36,7 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
@@ -169,8 +170,17 @@ class SvarUtRestClientIT {
             logger.detachAppender(appender);
         }
 
-        assertThat(appender.list).hasSize(1);
-        ILoggingEvent event = appender.list.getFirst();
+        assertThat(appender.list).hasSize(2);
+
+        // Arkivmeldingen logges først, som avsender leverte den
+        ILoggingEvent arkivmeldingEvent = appender.list.getFirst();
+        assertThat(arkivmeldingEvent.getLevel()).isEqualTo(Level.DEBUG);
+        assertThat(arkivmeldingEvent.getArgumentArray()[0]).isEqualTo(MESSAGE_ID);
+        assertThat(arkivmeldingEvent.getArgumentArray()[1])
+            .isEqualTo(new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8));
+        assertThat(arkivmeldingEvent.getFormattedMessage()).doesNotContain("PDF-innhold", "TXT-innhold");
+
+        ILoggingEvent event = appender.list.get(1);
         assertThat(event.getLevel()).isEqualTo(Level.DEBUG);
         assertThat(event.getArgumentArray()[0]).isEqualTo(MESSAGE_ID);
         // Det som logges skal være det samme som sendes til SvarUt
@@ -178,6 +188,59 @@ class SvarUtRestClientIT {
         assertThat(OBJECT_MAPPER.readTree((String) event.getArgumentArray()[1]))
             .isEqualTo(OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString()));
         assertThat(event.getFormattedMessage()).doesNotContain("PDF-innhold", "TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_debugEnabled_failingArkivmeldingLogDoesNotStopSending() throws Exception {
+        UUID forsendelseId = UUID.randomUUID();
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+        // Arkivmeldingen leses først for loggingen, deretter for kryptering av vedlegget og for mappingen
+        given(persister.read(MESSAGE_ID, "arkivmelding.xml"))
+            .willThrow(new IOException("read failed"))
+            .willReturn(new ClassPathResource("svarut-rest/arkivmelding.xml"), new ClassPathResource("svarut-rest/arkivmelding.xml"));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+
+        try {
+            assertThat(client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+                .isEqualTo(forsendelseId.toString());
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        // Bare forsendelsen er logget
+        assertThat(appender.list).singleElement()
+            .satisfies(e -> assertThat(e.getMessage()).startsWith("Sending forsendelse to SvarUt"));
+    }
+
+    @Test
+    void sendMessage_debugEnabled_logsArkivmeldingWhenMappingFails() throws Exception {
+        given(serviceRegistry.getInfoRecord(RECEIVER)).willThrow(new IllegalStateException("mapping failed"));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarUtRestClient.FORSENDELSE_LOGGER_NAME);
+        Level originalLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        logger.setLevel(Level.DEBUG);
+
+        try {
+            assertThatExceptionOfType(IllegalStateException.class)
+                .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)));
+        } finally {
+            logger.setLevel(originalLevel);
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).singleElement()
+            .satisfies(e -> assertThat(e.getArgumentArray()[1])
+                .isEqualTo(new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8)));
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
     }
 
     @Test

@@ -56,6 +56,8 @@ public class SvarUtRestClient implements SvarUtClient {
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
         Map<@NonNull String, InputStream> dokumentnavnToData = new HashMap<>();
+        // Før mappingen, slik at arkivmeldingen også logges når mappingen feiler
+        logArkivmelding(message);
 
         try {
             for (BusinessMessageFile file : message.getFiles()) {
@@ -98,6 +100,22 @@ public class SvarUtRestClient implements SvarUtClient {
         } catch (Exception e) {
             // Logging skal aldri stoppe sendingen
             log.warn("Could not log forsendelse for messageId={}", message.getMessageId(), e);
+        }
+    }
+
+    /**
+     * Arkivmeldingen som forsendelsen lages fra, slik at mappingen kan sammenlignes med forsendelsen.
+     */
+    private void logArkivmelding(NextMoveOutMessage message) {
+        if (!FORSENDELSE_LOG.isDebugEnabled()) {
+            return;
+        }
+
+        try {
+            FORSENDELSE_LOG.debug("Arkivmelding for forsendelse to SvarUt for messageId={}: {}", message.getMessageId(), fiksMapper.getArkivmeldingXml(message));
+        } catch (Exception e) {
+            // Logging skal aldri stoppe sendingen
+            log.warn("Could not log arkivmelding for messageId={}", message.getMessageId(), e);
         }
     }
 
