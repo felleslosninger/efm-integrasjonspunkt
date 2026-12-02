@@ -1,5 +1,9 @@
 package no.difi.meldingsutveksling.ks.svarut.rest;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import com.fasterxml.jackson.module.kotlin.KotlinModule;
 import lombok.NonNull;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -11,10 +15,13 @@ import no.difi.meldingsutveksling.nextmove.NextMoveException;
 import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.move.common.io.pipe.Reject;
+import no.ks.fiks.svarut.forsendelse.send.model.v3.OrganisasjonForsendelse;
 import no.ks.svarut.klient.forsendelse.eksternRef.v2.EksternRefKlientV2;
 import no.ks.svarut.klient.forsendelse.send.v3.SendKlientV3;
 import no.ks.svarut.klient.forsendelse.status.v3.StatusKlientV3;
 import no.ks.svarut.klient.forsendelse.typer.v2.TyperKlientV2;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -29,6 +36,13 @@ import java.util.UUID;
 @Slf4j
 @RequiredArgsConstructor
 public class SvarUtRestClient implements SvarUtClient {
+
+    /**
+     * Egen logger for innholdet i forsendelsen. Den er holdt utenfor Logstash-appenderne i logback-spring.xml,
+     * fordi forsendelsen inneholder navn, adresser og titler.
+     */
+    static final String FORSENDELSE_LOGGER_NAME = "no.difi.meldingsutveksling.ks.svarut.rest.SvarUtRestClient.forsendelse";
+    private static final Logger FORSENDELSE_LOG = LoggerFactory.getLogger(FORSENDELSE_LOGGER_NAME);
 
     private final UUID kontoId;
     private final SendKlientV3 sendKlient;
@@ -49,9 +63,10 @@ public class SvarUtRestClient implements SvarUtClient {
                     fiksMapper.getEncryptedDocument(message.getMessageId(), file, cert, reject).getInputStream());
             }
 
-            UUID id = sendKlient.sendTilOrganisasjon(kontoId,
-                fiksMapper.getOrganisasjonForsendelse(message),
-                dokumentnavnToData);
+            OrganisasjonForsendelse forsendelse = fiksMapper.getOrganisasjonForsendelse(message);
+            logForsendelse(message, forsendelse);
+
+            UUID id = sendKlient.sendTilOrganisasjon(kontoId, forsendelse, dokumentnavnToData);
             return id.toString();
         } catch (NextMoveException e) {
             throw new SvarUtServiceException("Couldn't create Forsendelse", e);
@@ -65,6 +80,24 @@ public class SvarUtRestClient implements SvarUtClient {
                     log.warn("Failed to close input stream", ex);
                 }
             }
+        }
+    }
+
+    private void logForsendelse(NextMoveOutMessage message, OrganisasjonForsendelse forsendelse) {
+        if (!FORSENDELSE_LOG.isDebugEnabled()) {
+            return;
+        }
+
+        try {
+            // Samme oppsett som ObjectMapper-en i fiks-svarut-klient (BaseKlient), slik at loggen viser det som sendes
+            ObjectMapper objectMapper = new ObjectMapper()
+                .registerModule(new KotlinModule.Builder().build())
+                .registerModule(new JavaTimeModule())
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+            FORSENDELSE_LOG.debug("Sending forsendelse to SvarUt for messageId={}: {}", message.getMessageId(), objectMapper.writeValueAsString(forsendelse));
+        } catch (Exception e) {
+            // Logging skal aldri stoppe sendingen
+            log.warn("Could not log forsendelse for messageId={}", message.getMessageId(), e);
         }
     }
 
