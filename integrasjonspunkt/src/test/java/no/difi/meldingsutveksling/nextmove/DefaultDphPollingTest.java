@@ -672,6 +672,16 @@ class DefaultDphPollingTest {
     }
 
     @Test
+    void poll_deletes_notification_of_unknown_type_without_fetching_the_message() {
+        givenNotifications(notification("unknown", NotificationType.UNKNOWN, "unknown", RECENT));
+
+        target.poll();
+
+        verify(dphClientService, never()).getMessage(any(), anyInt(), anyString());
+        verify(dphClientService).deleteNotifications(ON_BEHALF_OF, List.of("notification-unknown"));
+    }
+
+    @Test
     void poll_deletes_new_message_notification_without_message_id() {
         givenNotifications(notification("without-message", NotificationType.NEW_MESSAGE, null, RECENT));
 
