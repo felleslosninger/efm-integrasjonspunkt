@@ -1,5 +1,9 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import no.difi.meldingsutveksling.MessageInformable;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.api.ConversationService;
@@ -34,6 +38,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.core.io.Resource;
@@ -182,6 +187,33 @@ class DefaultDphPollingTest {
         verify(nextMoveMessageService).createMessage(appRecSbd);
         verify(dphClientService).markAsDownloaded(ON_BEHALF_OF, HER_ID, "ok");
         verify(dphClientService).deleteNotifications(ON_BEHALF_OF, List.of("notification-ok"));
+    }
+
+    @Test
+    void poll_logs_that_the_sender_is_not_answered_when_the_application_receipt_is_given_up() {
+        when(properties.getFeature().isEnableReceipts()).thenReturn(false);
+        givenNotifications(newMessage("ok"));
+        givenMessage(incomingMessage("ok", false));
+        givenDialogmelding("ok");
+        when(sbdFactory.createNextMoveSBD(any(), any(), any(), any(), any(), any(), any()))
+            .thenThrow(new IllegalStateException("Service registry unavailable"));
+        Logger logger = (Logger) LoggerFactory.getLogger(DefaultDphPolling.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            target.poll();
+            clock.advance(RETRY_PERIOD.plusMinutes(1));
+            target.poll();
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        verify(dphClientService).deleteNotifications(ON_BEHALF_OF, List.of("notification-ok"));
+        assertThat(appender.list)
+            .filteredOn(event -> event.getLevel() == Level.ERROR)
+            .extracting(ILoggingEvent::getFormattedMessage)
+            .anySatisfy(message -> assertThat(message).contains("Giving up the ApplicationReceipt", "The sender is not answered"));
     }
 
     @Test

@@ -208,7 +208,8 @@ public class DefaultDphPolling implements DphPolling {
                 handled.add(notification);
                 newlyFinished++;
             } catch (Exception e) {
-                if (isGivenUp(notification, e)) {
+                if (registerFailure(notification, e)) {
+                    logStepsGivenUp(herId, notification);
                     finishedNotifications.put(notification.getNotificationId(), now());
                     handled.add(notification);
                     newlyFinished++;
@@ -269,13 +270,14 @@ public class DefaultDphPolling implements DphPolling {
     }
 
     /**
-     * Logs the failure in full the first time and when giving up, so that a notification that fails on every poll does
-     * not flood the log. A notification is always retried at least once, and a notification that is to be retried
-     * later is not given up here, since that has been decided already.
+     * Remembers when the notification first failed, and logs the failure in full the first time and when giving up,
+     * so that a notification that fails on every poll does not flood the log. A notification is always retried at
+     * least once, and a notification that is to be retried later is not given up here, since that has been decided
+     * already.
      *
      * @return whether the retry period is over, so that the notification is given up and deleted
      */
-    private boolean isGivenUp(Notification notification, Exception e) {
+    private boolean registerFailure(Notification notification, Exception e) {
         boolean firstFailure = failingSince.putIfAbsent(notification.getNotificationId(), now()) == null;
         Throwable error = e instanceof RetryLaterException ? e.getCause() : e;
 
@@ -822,18 +824,35 @@ public class DefaultDphPolling implements DphPolling {
             if (!handled.lastSeenAt.isBefore(limit)) {
                 return false;
             }
-            if (handled.pendingApplicationReceipt != null) {
-                log.error("DPH - Giving up the ApplicationReceipt of the message, which could not be sent within {}. " +
-                    "The sender is not answered: incomingMessage = {}, applicationReceipt = {}",
-                    getMemoryPeriod(), handled.message, handled.pendingApplicationReceipt);
-            } else if (!handled.downloaded) {
-                log.error("DPH - Giving up marking the message as downloaded, which failed within {}. " +
-                    "It is left in MSH: incomingMessage = {}", getMemoryPeriod(), handled.message);
-            }
+            logStepsGivenUp(handled, getMemoryPeriod());
             return true;
         });
         finishedNotifications.values().removeIf(lastSeenAt -> lastSeenAt.isBefore(limit));
         failingSince.values().removeIf(since -> since.isBefore(limit));
+    }
+
+    /**
+     * Logs the steps of a received or rejected message that are given up with its notification, e.g. an
+     * ApplicationReceipt that could not be sent within the retry period, since the sender is then never answered.
+     */
+    private void logStepsGivenUp(Integer herId, Notification notification) {
+        if (notification.getType() == NotificationType.NEW_MESSAGE && notification.getRelatedMessageId() != null) {
+            HandledMessage handled = handledMessages.get(handledMessageKey(herId, notification.getRelatedMessageId()));
+            if (handled != null) {
+                logStepsGivenUp(handled, getRetryPeriod());
+            }
+        }
+    }
+
+    private void logStepsGivenUp(HandledMessage handled, Duration within) {
+        if (handled.pendingApplicationReceipt != null) {
+            log.error("DPH - Giving up the ApplicationReceipt of the message, which could not be sent within {}. " +
+                "The sender is not answered: incomingMessage = {}, applicationReceipt = {}",
+                within, handled.message, handled.pendingApplicationReceipt);
+        } else if (!handled.downloaded) {
+            log.error("DPH - Giving up marking the message as downloaded, which failed within {}. " +
+                "It is left in MSH: incomingMessage = {}", within, handled.message);
+        }
     }
 
     private Duration getMemoryPeriod() {
