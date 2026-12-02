@@ -42,6 +42,7 @@ services:
      image: mcr.microsoft.com/mssql/server:2022-latest
      # sa / change!T2
      # jdbc:sqlserver://localhost:3314;encrypt=false
+     # (integrasjonspunktet legger selv til sendStringParametersAsUnicode=false, se README)
      environment:
        ACCEPT_EULA: "Y"
        MSSQL_SA_PASSWORD: change!T2
