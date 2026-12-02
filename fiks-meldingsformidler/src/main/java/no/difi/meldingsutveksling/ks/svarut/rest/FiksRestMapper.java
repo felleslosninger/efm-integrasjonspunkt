@@ -25,6 +25,7 @@ import no.difi.meldingsutveksling.nextmove.NextMoveException;
 import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import no.difi.meldingsutveksling.nextmove.NextMoveRuntimeException;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryLookup;
+import no.difi.meldingsutveksling.serviceregistry.externalmodel.BrregPostadresse;
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.InfoRecord;
 import no.difi.move.common.dokumentpakking.CreateCMSDocument;
 import no.difi.move.common.io.pipe.Reject;
@@ -52,6 +53,7 @@ import java.io.IOException;
 import java.math.BigInteger;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -64,6 +66,13 @@ import static no.difi.meldingsutveksling.NextMoveConsts.ARKIVMELDING_FILE;
 
 @Slf4j
 class FiksRestMapper {
+
+    static final String DEFAULT_POSTNUMMER = "0192";
+    static final String DEFAULT_POSTSTED = "Oslo";
+    static final String DEFAULT_ADRESSELINJE = "Ukjent adresse";
+    private static final int MAX_ADRESSELINJER = 3;
+    private static final int MAX_ADRESSELINJE_LENGTH = 70;
+    private static final int MAX_POSTNUMMER_LENGTH = 20;
 
     private final IntegrasjonspunktProperties properties;
     private final ServiceRegistryLookup serviceRegistry;
@@ -293,12 +302,8 @@ class FiksRestMapper {
     }
 
     private SvarSendesTil svarSendesTil(Korrespondansepart kp, String orgnr) {
-        return new SvarSendesTil(kp.getKorrespondansepartNavn(), SvarSendesTil.Type.ORGANISASJON, orgnr, new AdresseBuilder()
-            .adresselinje1(String.join(" ", kp.getPostadresse()))
-            .postnummer(kp.getPostnummer())
-            .poststed(kp.getPoststed())
-            .build()
-        );
+        return new SvarSendesTil(kp.getKorrespondansepartNavn(), SvarSendesTil.Type.ORGANISASJON, orgnr,
+            adresse(kp.getKorrespondansepartNavn(), kp.getPostadresse(), kp.getPostnummer(), kp.getPoststed()));
     }
 
     private SvarSendesTil svarSendesTil(InfoRecord infoRecord) {
@@ -310,18 +315,71 @@ class FiksRestMapper {
     }
 
     private Adresse getPostAdresse(InfoRecord infoRecord) {
-        AdresseBuilder builder = new AdresseBuilder();
+        BrregPostadresse postadresse = infoRecord.getPostadresse();
+        if (postadresse == null) {
+            return adresse(infoRecord.getOrganizationName(), null, null, null);
+        }
+        return adresse(infoRecord.getOrganizationName(), Collections.singletonList(postadresse.getAdresse()),
+            postadresse.getPostnummer(), postadresse.getPoststed());
+    }
 
-        if (infoRecord.getPostadresse() != null) {
-            builder.adresselinje1(infoRecord.getPostadresse().getAdresse())
-                .postnummer(infoRecord.getPostadresse().getPostnummer())
-                .poststed(infoRecord.getPostadresse().getPoststed());
-        } else {
-            builder.postnummer("0192")
-                .poststed("Oslo");
+    /**
+     * Lager en adresse som oppfyller SvarUt sine krav: adresselinje1 og poststed er påkrevd (1-70 tegn),
+     * adresselinje2/3 maks 70 tegn og postnummer maks 20 tegn. Tomme verdier behandles som manglende.
+     * Mangler poststed brukes en standardadresse (0192 Oslo), og mangler adresselinjer brukes navnet.
+     * Lange adresser fordeles over inntil tre adresselinjer, og resten kuttes.
+     */
+    static Adresse adresse(String navn, List<String> adresselinjer, String postnummer, String poststed) {
+        List<String> linjer = tilAdresselinjer(adresselinjer);
+        String sted = normaliser(poststed);
+        String nummer = normaliser(postnummer);
+
+        if (sted.isEmpty()) {
+            log.warn("Missing poststed in address for '{}' - using default address {} {}", navn, DEFAULT_POSTNUMMER, DEFAULT_POSTSTED);
+            linjer = List.of();
+            sted = DEFAULT_POSTSTED;
+            nummer = DEFAULT_POSTNUMMER;
+        }
+        if (linjer.isEmpty()) {
+            linjer = tilAdresselinjer(Collections.singletonList(StringUtils.hasText(navn) ? navn : DEFAULT_ADRESSELINJE));
         }
 
-        return builder.build();
+        return new AdresseBuilder()
+            .adresselinje1(linjer.getFirst())
+            .adresselinje2(linjer.size() > 1 ? linjer.get(1) : null)
+            .adresselinje3(linjer.size() > 2 ? linjer.get(2) : null)
+            .postnummer(nummer.isEmpty() ? null : kutt(nummer, MAX_POSTNUMMER_LENGTH))
+            .poststed(kutt(sted, MAX_ADRESSELINJE_LENGTH))
+            .build();
+    }
+
+    private static List<String> tilAdresselinjer(List<String> adresselinjer) {
+        String rest = adresselinjer == null ? "" : normaliser(adresselinjer.stream()
+            .filter(StringUtils::hasText)
+            .collect(Collectors.joining(" ")));
+
+        List<String> linjer = new ArrayList<>();
+        while (!rest.isEmpty() && linjer.size() < MAX_ADRESSELINJER) {
+            if (rest.length() <= MAX_ADRESSELINJE_LENGTH || linjer.size() == MAX_ADRESSELINJER - 1) {
+                linjer.add(kutt(rest, MAX_ADRESSELINJE_LENGTH));
+                break;
+            }
+            int split = rest.lastIndexOf(' ', MAX_ADRESSELINJE_LENGTH);
+            if (split <= 0) {
+                split = MAX_ADRESSELINJE_LENGTH;
+            }
+            linjer.add(rest.substring(0, split).strip());
+            rest = rest.substring(split).strip();
+        }
+        return linjer;
+    }
+
+    private static String normaliser(String s) {
+        return s == null ? "" : s.replaceAll("\\s+", " ").strip();
+    }
+
+    private static String kutt(String s, int maxLength) {
+        return s.length() <= maxLength ? s : s.substring(0, maxLength).strip();
     }
 
     private List<Metadata> getMetadataList(Journalpost journalpost) {

@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
@@ -149,6 +150,50 @@ class SvarUtRestClientIT {
         assertThat(vedlegg.getHeader("Content-Disposition").firstValue()).contains("filename=\"vedlegg.txt\"");
         assertThat(vedlegg.getHeader("Content-Type").firstValue()).isEqualTo("text/plain");
         assertThat(vedlegg.getBody().asString()).isEqualTo("TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_receiverWithoutPostadresse_sendsDefaultAddress() throws Exception {
+        given(serviceRegistry.getInfoRecord(RECEIVER)).willReturn(new InfoRecord(RECEIVER, "Mottaker kommune", new EntityType("Organisasjonsledd", "ORGL"), null));
+
+        assertThat(sendAndGetMottakerAdresse()).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Mottaker kommune", "adresselinje2": null, "adresselinje3": null,
+             "postnummer": "0192", "poststed": "Oslo", "landkode": null}
+            """));
+    }
+
+    @Test
+    void sendMessage_receiverWithBlankPostadresse_sendsDefaultAddress() throws Exception {
+        given(serviceRegistry.getInfoRecord(RECEIVER)).willReturn(new InfoRecord(RECEIVER, "Mottaker kommune", new EntityType("Organisasjonsledd", "ORGL"),
+            new BrregPostadresse("", "", " ", null)));
+
+        assertThat(sendAndGetMottakerAdresse()).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Mottaker kommune", "adresselinje2": null, "adresselinje3": null,
+             "postnummer": "0192", "poststed": "Oslo", "landkode": null}
+            """));
+    }
+
+    @Test
+    void sendMessage_receiverWithTooLongPostadresse_splitsAddressOverAdresselinjer() throws Exception {
+        String adresse = "Avdeling for veldig lange adresser og enda lengre navn på bygninger, Mottakervegen 1";
+        given(serviceRegistry.getInfoRecord(RECEIVER)).willReturn(new InfoRecord(RECEIVER, "Mottaker kommune", new EntityType("Organisasjonsledd", "ORGL"),
+            new BrregPostadresse(adresse, "5000", "Bergen", "Norge")));
+
+        assertThat(sendAndGetMottakerAdresse()).isEqualTo(OBJECT_MAPPER.readTree("""
+            {"adresselinje1": "Avdeling for veldig lange adresser og enda lengre navn på bygninger,",
+             "adresselinje2": "Mottakervegen 1", "adresselinje3": null,
+             "postnummer": "5000", "poststed": "Bergen", "landkode": null}
+            """));
+    }
+
+    private JsonNode sendAndGetMottakerAdresse() throws Exception {
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+
+        client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+
+        LoggedRequest request = wireMock.getAllServeEvents().getFirst().getRequest();
+        return OBJECT_MAPPER.readTree(request.getPart("forsendelse").getBody().asString()).path("mottaker").path("adresse");
     }
 
     @Test
