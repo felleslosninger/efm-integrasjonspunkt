@@ -9,7 +9,6 @@ import no.difi.meldingsutveksling.status.MessageStatusFactory;
 import no.difi.move.common.dokumentpakking.CreateCMSDocument;
 import no.difi.move.common.oauth.JwtTokenClient;
 import no.difi.move.common.oauth.JwtTokenConfig;
-import no.ks.svarut.klient.AuthenticationStrategy;
 import no.ks.svarut.klient.HttpConfiguration;
 import no.ks.svarut.klient.forsendelse.eksternRef.v2.EksternRefKlientV2;
 import no.ks.svarut.klient.forsendelse.send.v3.SendKlientV3;
@@ -22,8 +21,6 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.time.Duration;
-import java.util.UUID;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 
@@ -41,8 +38,13 @@ public class SvarUtRestConfiguration {
     }
 
     @Bean
-    ClientContext clientContext() {
-        return new ClientContext();
+    SvarUtRestAccounts svarUtRestAccounts() {
+        return new SvarUtRestAccounts(properties.getOrg().getNumber(), rest);
+    }
+
+    @Bean
+    ClientContext clientContext(SvarUtRestAccounts svarUtRestAccounts) {
+        return new ClientContext(svarUtRestAccounts);
     }
 
     @Bean
@@ -60,8 +62,8 @@ public class SvarUtRestConfiguration {
     }
 
     @Bean
-    GetSvarUtMaskinportenToken getSvarUtMaskinportenToken(ClientContext clientContext) {
-        return new GetSvarUtMaskinportenToken(clientContext, jwtTokenClient());
+    GetSvarUtMaskinportenToken getSvarUtMaskinportenToken() {
+        return new GetSvarUtMaskinportenToken(jwtTokenClient());
     }
 
     private JwtTokenClient jwtTokenClient() {
@@ -75,8 +77,8 @@ public class SvarUtRestConfiguration {
     }
 
     @Bean
-    IntegrasjonspunktAuthenticationStrategy integrasjonspunktAuthenticationStrategy(GetSvarUtMaskinportenToken getSvarUtMaskinportenToken) {
-        return new IntegrasjonspunktAuthenticationStrategy(rest.getIntegrasjonId(), rest.getIntegrasjonPassord(), getSvarUtMaskinportenToken);
+    IntegrasjonspunktAuthenticationStrategy integrasjonspunktAuthenticationStrategy(ClientContext clientContext, GetSvarUtMaskinportenToken getSvarUtMaskinportenToken) {
+        return new IntegrasjonspunktAuthenticationStrategy(clientContext, getSvarUtMaskinportenToken);
     }
 
     @Bean
@@ -88,7 +90,7 @@ public class SvarUtRestConfiguration {
         StatusKlientV3 statusKlient,
         EksternRefKlientV2 eksternRefKlient,
         FiksRestStatusMapper fiksStatusMapper) {
-        return new SvarUtRestClient(UUID.fromString(rest.getKontoId()), sendKlient, fiksMapper, clientContext, typerKlient, statusKlient, eksternRefKlient, fiksStatusMapper);
+        return new SvarUtRestClient(sendKlient, fiksMapper, clientContext, typerKlient, statusKlient, eksternRefKlient, fiksStatusMapper);
     }
 
     @Bean
@@ -99,22 +101,22 @@ public class SvarUtRestConfiguration {
     }
 
     @Bean
-    SendKlientV3 sendKlientV3(AuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
-        return new SendKlientV3(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, Function.identity(), httpConfiguration);
+    SendKlientV3 sendKlientV3(IntegrasjonspunktAuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
+        return new SendKlientV3(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, authenticationStrategy::attachAuthentication, httpConfiguration);
     }
 
     @Bean
-    TyperKlientV2 typerKlientV2(AuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
-        return new TyperKlientV2(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, Function.identity(), httpConfiguration);
+    TyperKlientV2 typerKlientV2(IntegrasjonspunktAuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
+        return new TyperKlientV2(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, authenticationStrategy::attachAuthentication, httpConfiguration);
     }
 
     @Bean
-    StatusKlientV3 statusKlientV3(AuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
-        return new StatusKlientV3(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, Function.identity(), httpConfiguration);
+    StatusKlientV3 statusKlientV3(IntegrasjonspunktAuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
+        return new StatusKlientV3(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, authenticationStrategy::attachAuthentication, httpConfiguration);
     }
 
     @Bean
-    EksternRefKlientV2 eksternRefKlientV2(AuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
-        return new EksternRefKlientV2(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, Function.identity(), httpConfiguration);
+    EksternRefKlientV2 eksternRefKlientV2(IntegrasjonspunktAuthenticationStrategy authenticationStrategy, HttpConfiguration httpConfiguration) {
+        return new EksternRefKlientV2(rest.getEndpointUrl().toExternalForm(), authenticationStrategy, authenticationStrategy::attachAuthentication, httpConfiguration);
     }
 }

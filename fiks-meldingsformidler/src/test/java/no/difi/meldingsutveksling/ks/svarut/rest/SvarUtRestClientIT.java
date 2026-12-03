@@ -16,6 +16,7 @@ import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.ks.svarut.ForsendelseStatus;
+import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
 import no.difi.meldingsutveksling.nextmove.ArkivmeldingMessage;
 import no.difi.meldingsutveksling.nextmove.BusinessMessageFile;
 import no.difi.meldingsutveksling.nextmove.DpfSettings;
@@ -76,6 +77,8 @@ class SvarUtRestClientIT {
     private static final UUID KONTO_ID = UUID.fromString("5c3a7f6e-3a44-4b2b-8a3b-0e6f7c1d2e3f");
     private static final String MESSAGE_ID = "0b6bb8f1-5f3f-4d6b-9b0e-2b8a5d3c1e7a";
     private static final String SENDER = "910075918";
+    private static final String ON_BEHALF_OF = "991825827";
+    private static final UUID ON_BEHALF_OF_KONTO_ID = UUID.fromString("8d1e2f3a-4b5c-4d6e-9f70-8192a3b4c5d6");
     private static final String RECEIVER = "910076787";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
@@ -100,9 +103,15 @@ class SvarUtRestClientIT {
         fiks.getUt().getRest().setKontoId(KONTO_ID.toString());
         fiks.getUt().getRest().setIntegrasjonId("integrasjon-id");
         fiks.getUt().getRest().setIntegrasjonPassord("integrasjon-passord");
+        fiks.getUt().getRest().getPaaVegneAv().put(ON_BEHALF_OF, new FiksConfig.SvarUt.RestPaaVegneAv()
+            .setKontoId(ON_BEHALF_OF_KONTO_ID.toString())
+            .setIntegrasjonId("annen-integrasjon-id")
+            .setIntegrasjonPassord("annet-integrasjon-passord"));
         properties.setFiks(fiks);
+        properties.setOrg(new IntegrasjonspunktProperties.Organization().setNumber(SENDER));
 
-        given(getSvarUtMaskinportenToken.createMaskinportenToken()).willReturn("maskinporten-token");
+        given(getSvarUtMaskinportenToken.createMaskinportenToken(null)).willReturn("maskinporten-token");
+        given(getSvarUtMaskinportenToken.createMaskinportenToken(ON_BEHALF_OF)).willReturn("delegert-maskinporten-token");
         given(persister.read(MESSAGE_ID, "arkivmelding.xml")).willReturn(new ClassPathResource("svarut-rest/arkivmelding.xml"));
         given(persister.read(MESSAGE_ID, "hoveddokument.pdf")).willReturn(resource("PDF-innhold"));
         given(persister.read(MESSAGE_ID, "vedlegg.txt")).willReturn(resource("TXT-innhold"));
@@ -112,8 +121,8 @@ class SvarUtRestClientIT {
             new BrregPostadresse("Mottakervegen 1", "5000", "Bergen", "Norge")));
 
         SvarUtRestConfiguration config = new SvarUtRestConfiguration(properties);
-        ClientContext clientContext = config.clientContext();
-        var authenticationStrategy = config.integrasjonspunktAuthenticationStrategy(getSvarUtMaskinportenToken);
+        ClientContext clientContext = config.clientContext(config.svarUtRestAccounts());
+        var authenticationStrategy = config.integrasjonspunktAuthenticationStrategy(clientContext, getSvarUtMaskinportenToken);
         var httpConfiguration = config.httpConfiguration();
         client = config.svarUtRestClient(
             config.sendKlientV3(authenticationStrategy, httpConfiguration),
@@ -509,10 +518,108 @@ class SvarUtRestClientIT {
             .willReturn(okJson("{\"forsendelsestyper\": [\"Byggesak\", \"Plansak\"]}")));
 
         assertThat(client.retreiveForsendelseTyper(SENDER)).containsExactlyInAnyOrder("Byggesak", "Plansak");
+        wireMock.verify(getRequestedFor(urlEqualTo("/api/v2/forsendelsestyper"))
+            .withHeader("Authorization", equalTo("Bearer maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("integrasjon-id")));
+    }
+
+    @Test
+    void sendMessage_onBehalfOf_usesTheirKontoIntegrationAndDelegatedToken() {
+        UUID forsendelseId = UUID.randomUUID();
+        wireMock.stubFor(post(sendPath(ON_BEHALF_OF_KONTO_ID))
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+
+        String result = client.sendMessage(MESSAGE_ID, message(ON_BEHALF_OF), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(forsendelseId.toString());
+        wireMock.verify(1, postRequestedFor(urlEqualTo(sendPath(ON_BEHALF_OF_KONTO_ID)))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("annen-integrasjon-id"))
+            .withHeader("IntegrasjonPassord", equalTo("annet-integrasjon-passord")));
+    }
+
+    @Test
+    void sendMessage_senderWithoutPaaVegneAv_failsWithoutCallingSvarUt() {
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message("974760673"), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessageContaining("974760673")
+            .withMessageContaining("difi.move.fiks.ut.rest.paa-vegne-av");
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    void getForsendelseStatuser_onBehalfOf_usesTheirKontoAndDelegatedToken() {
+        UUID lest = UUID.randomUUID();
+        String path = "/api/v3/kontoer/%s/forsendelser/status/sok".formatted(ON_BEHALF_OF_KONTO_ID);
+        wireMock.stubFor(post(path)
+            .willReturn(okJson("""
+                {"statuser": [{"id": "%s", "sisteStatusEndring": "2026-10-28T09:00:00+01:00", "status": "LEST"}]}
+                """.formatted(lest))));
+
+        assertThat(client.getForsendelseStatuser(ON_BEHALF_OF, Set.of(lest.toString()))).hasSize(1);
+        wireMock.verify(postRequestedFor(urlEqualTo(path))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("annen-integrasjon-id")));
+    }
+
+    @Test
+    void getForsendelseId_onBehalfOf_usesTheirKontoAndDelegatedToken() {
+        String forsendelseId = UUID.randomUUID().toString();
+        wireMock.stubFor(get(urlPathEqualTo("/api/v2/kontoer/%s/forsendelser".formatted(ON_BEHALF_OF_KONTO_ID)))
+            .willReturn(okJson("{\"forsendelseIds\": [\"%s\"]}".formatted(forsendelseId))));
+        Conversation conversation = new Conversation()
+            .setMessageId(MESSAGE_ID)
+            .setSenderIdentifier(ON_BEHALF_OF);
+
+        assertThat(client.getForsendelseId(conversation)).isEqualTo(forsendelseId);
+        wireMock.verify(getRequestedFor(urlEqualTo("/api/v2/kontoer/%s/forsendelser?eksternRef=%s".formatted(ON_BEHALF_OF_KONTO_ID, MESSAGE_ID)))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token")));
+    }
+
+    @Test
+    void retreiveForsendelseTyper_onBehalfOf_usesDelegatedToken() {
+        wireMock.stubFor(get("/api/v2/forsendelsestyper")
+            .willReturn(okJson("{\"forsendelsestyper\": [\"Byggesak\"]}")));
+
+        assertThat(client.retreiveForsendelseTyper(ON_BEHALF_OF)).containsExactly("Byggesak");
+        wireMock.verify(getRequestedFor(urlEqualTo("/api/v2/forsendelsestyper"))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("annen-integrasjon-id")));
+    }
+
+    @Test
+    void ownOrganizationAfterOnBehalfOf_usesOwnIdentityAgain() {
+        wireMock.stubFor(get("/api/v2/forsendelsestyper")
+            .willReturn(okJson("{\"forsendelsestyper\": [\"Byggesak\"]}")));
+
+        client.retreiveForsendelseTyper(ON_BEHALF_OF);
+        client.retreiveForsendelseTyper(SENDER);
+
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/v2/forsendelsestyper"))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token")));
+        wireMock.verify(1, getRequestedFor(urlEqualTo("/api/v2/forsendelsestyper"))
+            .withHeader("Authorization", equalTo("Bearer maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("integrasjon-id")));
+    }
+
+    @Test
+    void sendMessage_tokenForOnBehalfOfFails_failsWithThatErrorWithoutCallingSvarUt() {
+        // F.eks. fordi organisasjonen ikke har delegert ks:fiks i Altinn
+        given(getSvarUtMaskinportenToken.createMaskinportenToken(ON_BEHALF_OF))
+            .willThrow(new IllegalStateException("consumer_org not delegated"));
+
+        assertThatExceptionOfType(IllegalStateException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(ON_BEHALF_OF), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessage("consumer_org not delegated");
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
     }
 
     private static String sendPath() {
-        return "/api/v3/kontoer/%s/forsendelser/organisasjon".formatted(KONTO_ID);
+        return sendPath(KONTO_ID);
+    }
+
+    private static String sendPath(UUID kontoId) {
+        return "/api/v3/kontoer/%s/forsendelser/organisasjon".formatted(kontoId);
     }
 
     private static Resource resource(String content) {
@@ -520,13 +627,17 @@ class SvarUtRestClientIT {
     }
 
     private static NextMoveOutMessage message() {
+        return message(SENDER);
+    }
+
+    private static NextMoveOutMessage message(String sender) {
         ArkivmeldingMessage arkivmeldingMessage = new ArkivmeldingMessage();
         arkivmeldingMessage.setSikkerhetsnivaa(4);
         arkivmeldingMessage.setDpf(new DpfSettings().setForsendelseType("Byggesak"));
         StandardBusinessDocument sbd = new StandardBusinessDocument();
         sbd.setAny(arkivmeldingMessage);
 
-        NextMoveOutMessage message = new NextMoveOutMessage(MESSAGE_ID, MESSAGE_ID, "process", RECEIVER, SENDER, ServiceIdentifier.DPF, sbd);
+        NextMoveOutMessage message = new NextMoveOutMessage(MESSAGE_ID, MESSAGE_ID, "process", RECEIVER, sender, ServiceIdentifier.DPF, sbd);
         message.setFiles(Set.of(
             file("arkivmelding.xml", "application/xml"),
             file("hoveddokument.pdf", "application/pdf"),

@@ -77,6 +77,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateExpiredException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -219,6 +220,22 @@ public class NextMoveValidator {
             return;
         }
         if (serviceIdentifier == DPF) {
+            String senderIdentifier = getPartOrPrimaryIdentifier(sbd.getSenderIdentifier());
+            if (senderIdentifier.equals(props.getOrg().getNumber())) {
+                // REST authenticates the own organization with integrasjon-id/passord and Maskinporten, not username/password
+                if (!props.getFiks().getUt().usesRest() && isNullOrEmpty(props.getFiks().getUt().getUsername())) {
+                    throw new MissingSvarUtCredentialsException(senderIdentifier);
+                }
+            } else {
+                // REST sends on behalf of others from their own SvarUt konto, configured under difi.move.fiks.ut.rest.paa-vegne-av
+                Map<String, ?> paaVegneAv = props.getFiks().getUt().usesRest()
+                    ? props.getFiks().getUt().getRest().getPaaVegneAv()
+                    : props.getFiks().getUt().getPaaVegneAv();
+                if (!paaVegneAv.containsKey(senderIdentifier)) {
+                    throw new MissingSvarUtCredentialsException(senderIdentifier);
+                }
+            }
+
             sbd.getBusinessMessage(ArkivmeldingMessage.class).ifPresent(message -> {
                 DpfSettings dpfSettings = message.getDpf();
                 if (dpfSettings == null) {
@@ -227,24 +244,12 @@ public class NextMoveValidator {
                 String forsendelseType = dpfSettings.getForsendelseType();
                 if (!isNullOrEmpty(forsendelseType)) {
                     Collection<String> validTypes = svarUtService.getObject()
-                        .retreiveForsendelseTyper(getPartOrPrimaryIdentifier(sbd.getSenderIdentifier()));
+                        .retreiveForsendelseTyper(senderIdentifier);
                     if (!validTypes.contains(forsendelseType)) {
                         throw new ForsendelseTypeNotFoundException(forsendelseType, String.join(",", validTypes));
                     }
                 }
             });
-
-            String senderIdentifier = getPartOrPrimaryIdentifier(sbd.getSenderIdentifier());
-            if (senderIdentifier.equals(props.getOrg().getNumber())) {
-                // REST authenticates the own organization with integrasjon-id/passord and Maskinporten, not username/password
-                if (!props.getFiks().getUt().usesRest() && isNullOrEmpty(props.getFiks().getUt().getUsername())) {
-                    throw new MissingSvarUtCredentialsException(senderIdentifier);
-                }
-            } else {
-                if (!props.getFiks().getUt().getPaaVegneAv().containsKey(senderIdentifier)) {
-                    throw new MissingSvarUtCredentialsException(senderIdentifier);
-                }
-            }
         }
     }
 

@@ -73,6 +73,7 @@ public class FiksConfig {
         }
 
         @Data
+        @ToString(exclude = "integrasjonPassord")
         public static class REST {
 
             private URL endpointUrl;
@@ -81,10 +82,25 @@ public class FiksConfig {
             private String integrasjonPassord;
             private int idleTimeout = 16 * 60 * 1000;
 
+            /**
+             * SvarUt-konto per organisasjonsnummer for forsendelser på vegne av andre organisasjoner. Nøkkelen er
+             * organisasjonsnummeret (9 siffer). Settes verken integrasjon-id eller integrasjon-passord, brukes
+             * integrasjonen over.
+             */
+            private Map<String, RestPaaVegneAv> paaVegneAv = Maps.newHashMap();
+
             @Valid
             @NotNull
             @NestedConfigurationProperty
             private Maskinporten maskinporten;
+        }
+
+        @Data
+        @ToString(exclude = "integrasjonPassord")
+        public static class RestPaaVegneAv {
+            private String kontoId;
+            private String integrasjonId;
+            private String integrasjonPassord;
         }
 
 
