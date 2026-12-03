@@ -44,7 +44,7 @@ public class FileRetriever {
         List<BusinessMessageFile> files = arkivmeldingUtil.getFilenames(arkivmelding)
             .stream()
             .map(fileMap::get)
-            .filter(Objects::nonNull).collect(Collectors.toList());
+            .filter(Objects::nonNull).toList();
 
         return getAttachments(message.getMessageId(), files);
     }
@@ -61,7 +61,7 @@ public class FileRetriever {
                 Resource resource = getResource(messageId, file);
                 return new FileUploadRequest(file, resource);
             })
-            .collect(Collectors.toList());
+            .toList();
     }
 
     private Resource getResource(String messageId, BusinessMessageFile f) {

@@ -8,7 +8,6 @@ import no.difi.meldingsutveksling.serviceregistry.externalmodel.ServiceRecord;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Component
 @RequiredArgsConstructor
@@ -26,6 +25,6 @@ public class CapabilitiesFactory {
                 .setCapabilities(serviceRecords
                         .stream()
                         .map(capabilityFactory::getCapability)
-                        .collect(Collectors.toList()));
+                        .toList());
     }
 }

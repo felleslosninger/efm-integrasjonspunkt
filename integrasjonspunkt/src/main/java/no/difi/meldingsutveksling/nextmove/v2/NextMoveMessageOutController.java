@@ -28,7 +28,6 @@ import org.springframework.web.multipart.MultipartRequest;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @RestController
 @Validated
@@ -51,7 +50,7 @@ public class NextMoveMessageOutController {
         onBehalfOfNormalizer.normalize(sbd);
         List<MultipartFile> files = multipartRequest.getMultiFileMap().values().stream()
             .flatMap(Collection::stream)
-            .collect(Collectors.toList());
+            .toList();
 
 
         // Check for max size

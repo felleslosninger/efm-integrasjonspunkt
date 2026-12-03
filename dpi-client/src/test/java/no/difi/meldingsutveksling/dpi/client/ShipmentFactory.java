@@ -10,7 +10,6 @@ import org.springframework.core.io.Resource;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.cert.X509Certificate;
-import java.util.stream.Collectors;
 
 @RequiredArgsConstructor
 public class ShipmentFactory {
@@ -44,7 +43,7 @@ public class ShipmentFactory {
                 .attachments(input.getAttachments()
                         .stream()
                         .map(this::getDocument)
-                        .collect(Collectors.toList()))
+                        .toList())
                 .build();
     }
 

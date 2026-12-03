@@ -9,7 +9,6 @@ import no.difi.meldingsutveksling.dpi.client.sdp.*;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
 
 public class SDPBuilder {
 
@@ -36,7 +35,7 @@ public class SDPBuilder {
         return shipment.getParcel().getAttachments()
                 .stream()
                 .map(document -> sdpDokument(document, shipment.getLanguage()))
-                .collect(Collectors.toList());
+                .toList();
     }
 
     private SDPDokument sdpDokument(final Document document, final String spraakkode) {

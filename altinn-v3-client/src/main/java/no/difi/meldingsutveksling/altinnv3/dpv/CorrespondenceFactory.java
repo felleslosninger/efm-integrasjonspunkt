@@ -15,7 +15,6 @@ import org.springframework.stereotype.Component;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.util.*;
-import java.util.stream.Collectors;
 
 import static no.difi.meldingsutveksling.domain.PartnerUtil.getPartOrPrimaryIdentifier;
 
@@ -121,7 +120,7 @@ public class CorrespondenceFactory {
     private List<InitializeCorrespondenceAttachmentExt> getAttachments(List<BusinessMessageFile> newAttachmentsMetaData) {
         return newAttachmentsMetaData.stream()
             .map(file -> createInitializeAttachmentExt(file.getFilename(), file.getTitle()))
-            .collect(Collectors.toList());
+            .toList();
     }
 
     private InitializeCorrespondenceAttachmentExt createInitializeAttachmentExt(String filename, String title){

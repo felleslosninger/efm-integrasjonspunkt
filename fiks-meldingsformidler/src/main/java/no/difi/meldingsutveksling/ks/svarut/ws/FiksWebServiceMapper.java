@@ -45,7 +45,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -173,7 +172,7 @@ class FiksWebServiceMapper {
                 }
                 return 0;
             })
-            .collect(Collectors.toList());
+            .toList();
     }
 
     private Adresse getMottaker(NextMoveOutMessage message) {
@@ -212,7 +211,7 @@ class FiksWebServiceMapper {
             .flatMap(p -> p.getDokumentobjekt().stream())
             .map(d -> getBusinessMessageFile(message, d.getReferanseDokumentfil()))
             .map(file -> getDocument(message.getMessageId(), file, cert, reject))
-            .collect(Collectors.toList());
+            .toList();
     }
 
     private BusinessMessageFile getBusinessMessageFile(NextMoveOutMessage message, String referanseDokumentfil) {

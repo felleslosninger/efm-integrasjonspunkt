@@ -10,8 +10,6 @@ import no.difi.meldingsutveksling.domain.capabilities.PostalAddress;
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.ServiceRecord;
 import org.springframework.stereotype.Component;
 
-import java.util.stream.Collectors;
-
 @Component
 @RequiredArgsConstructor
 public class CapabilityFactory {
@@ -29,7 +27,7 @@ public class CapabilityFactory {
                         .map(standard -> new DocumentType()
                                 .setStandard(standard)
                                 .setType(getType(standard)))
-                        .collect(Collectors.toList()))
+                        .toList())
                 .setDigitalPostAddress(getDigitalPostAddress(serviceRecord));
     }
 

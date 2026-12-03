@@ -13,7 +13,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Comparator;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Component
 public class ArkivmeldingUtil {
@@ -32,7 +31,7 @@ public class ArkivmeldingUtil {
                 .sorted(Comparator.comparing(Dokumentbeskrivelse::getDokumentnummer))
                 .flatMap(d -> d.getDokumentobjekt().stream())
                 .map(Dokumentobjekt::getReferanseDokumentfil)
-                .collect(Collectors.toList());
+                .toList();
     }
 
     public byte[] marshalArkivmelding(Arkivmelding am) throws JAXBException {

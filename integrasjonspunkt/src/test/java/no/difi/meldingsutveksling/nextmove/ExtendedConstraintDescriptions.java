@@ -4,7 +4,6 @@ import org.springframework.restdocs.constraints.*;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Collectors;
 
 public class ExtendedConstraintDescriptions {
 
@@ -80,7 +79,7 @@ public class ExtendedConstraintDescriptions {
                 .stream()
                 .map(descriptionResolver::resolveDescription)
                 .sorted()
-                .collect(Collectors.toList());
+                .toList();
     }
 
     /**
@@ -97,7 +96,7 @@ public class ExtendedConstraintDescriptions {
                 .filter(p -> hasGroup(p, group))
                 .map(descriptionResolver::resolveDescription)
                 .sorted()
-                .collect(Collectors.toList());
+                .toList();
     }
 
     private boolean hasGroup(Constraint constraint, Class<?> group) {

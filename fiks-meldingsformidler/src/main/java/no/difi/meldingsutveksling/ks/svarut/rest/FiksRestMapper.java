@@ -60,7 +60,6 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
@@ -180,7 +179,7 @@ class FiksRestMapper {
                 }
                 return 0;
             })
-            .collect(Collectors.toList());
+            .toList();
     }
 
     private Mottaker getMottaker(NextMoveOutMessage message) {
