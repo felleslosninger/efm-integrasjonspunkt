@@ -236,7 +236,8 @@ public class NextMoveValidator {
 
             String senderIdentifier = getPartOrPrimaryIdentifier(sbd.getSenderIdentifier());
             if (senderIdentifier.equals(props.getOrg().getNumber())) {
-                if (isNullOrEmpty(props.getFiks().getUt().getUsername())) {
+                // REST authenticates the own organization with integrasjon-id/passord and Maskinporten, not username/password
+                if (!props.getFiks().getUt().usesRest() && isNullOrEmpty(props.getFiks().getUt().getUsername())) {
                     throw new MissingSvarUtCredentialsException(senderIdentifier);
                 }
             } else {

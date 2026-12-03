@@ -16,17 +16,22 @@ public class SvarUtConnectionCheck {
 
     @PostConstruct
     public void checkTheConnection() {
+        boolean rest = properties.getFiks().getUt().usesRest();
         try {
-            if (!isNullOrEmpty(properties.getFiks().getUt().getUsername())) {
+            if (rest || !isNullOrEmpty(properties.getFiks().getUt().getUsername())) {
                 svarUtService.retreiveForsendelseTyper(properties.getOrg().getNumber());
             }
 
-            properties.getFiks().getUt().getPaaVegneAv().keySet().forEach(svarUtService::retreiveForsendelseTyper);
+            if (!rest) {
+                properties.getFiks().getUt().getPaaVegneAv().keySet().forEach(svarUtService::retreiveForsendelseTyper);
+            }
         } catch (Exception e) {
             String message = "SvarUt connection check failed. Couldn't retrieve forsendelse typer from SvarUt.";
             String errorMessage = e.getMessage();
             if(errorMessage != null && errorMessage.contains("401")) {
-                message += " Unauthorized (401) when calling SvarUt, this can be caused by wrong username or password, please ensure that difi.move.fiks.ut.username and difi.move.fiks.ut.password in properties are correct.";
+                message += rest
+                    ? " Unauthorized (401) when calling SvarUt, please ensure that difi.move.fiks.ut.rest.integrasjon-id, difi.move.fiks.ut.rest.integrasjon-passord and the Maskinporten client (difi.move.fiks.ut.rest.maskinporten.*) are correct."
+                    : " Unauthorized (401) when calling SvarUt, this can be caused by wrong username or password, please ensure that difi.move.fiks.ut.username and difi.move.fiks.ut.password in properties are correct.";
             }
 
             throw new NextMoveRuntimeException(message, e);

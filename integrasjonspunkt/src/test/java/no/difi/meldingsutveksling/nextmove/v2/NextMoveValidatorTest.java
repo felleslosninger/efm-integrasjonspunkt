@@ -5,7 +5,10 @@ import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.OptionalCryptoMessagePersister;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.config.AltinnFormidlingsTjenestenConfig;
+import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.domain.ICD;
+import no.difi.meldingsutveksling.domain.Iso6523;
 import no.difi.meldingsutveksling.domain.sbdh.SBDService;
 import no.difi.meldingsutveksling.domain.sbdh.SBDUtil;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
@@ -18,9 +21,11 @@ import no.difi.meldingsutveksling.exceptions.MessageTypeDoesNotFitDocumentTypeEx
 import no.difi.meldingsutveksling.exceptions.MissingFileException;
 import no.difi.meldingsutveksling.exceptions.MissingFileTitleException;
 import no.difi.meldingsutveksling.exceptions.MissingFilenameException;
+import no.difi.meldingsutveksling.exceptions.MissingSvarUtCredentialsException;
 import no.difi.meldingsutveksling.exceptions.ServiceNotEnabledException;
 import no.difi.meldingsutveksling.exceptions.UnknownMessageTypeException;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtService;
+import no.difi.meldingsutveksling.nextmove.ArkivmeldingMessage;
 import no.difi.meldingsutveksling.nextmove.BusinessMessageFile;
 import no.difi.meldingsutveksling.nextmove.ConversationStrategyFactory;
 import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
@@ -39,6 +44,7 @@ import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.Optional;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
@@ -79,6 +85,9 @@ class NextMoveValidatorTest {
     private ObjectProvider<SvarUtService> svarUtServiceProvider;
 
     private NextMoveValidator nextMoveValidator;
+
+    private static final String OWN_ORGNR = "910077473";
+    private static final String ON_BEHALF_OF_ORGNR = "991825827";
 
     private final String messageId = "123";
     @Mock
@@ -262,6 +271,54 @@ class NextMoveValidatorTest {
         sbdUtilMock.when(() -> SBDUtil.isFileRequired(sbd)).thenReturn(true);
 
         assertThrows(MessageChannelInvalidException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpf_over_ws_requires_svarut_credentials() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.WS);
+        givenDpfMessage(fiks, OWN_ORGNR);
+
+        assertThrows(MissingSvarUtCredentialsException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpf_over_rest_does_not_require_svarut_credentials() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.REST);
+        givenDpfMessage(fiks, OWN_ORGNR);
+
+        assertDoesNotThrow(() -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpf_over_rest_on_behalf_of_requires_paa_vegne_av() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.REST);
+        givenDpfMessage(fiks, ON_BEHALF_OF_ORGNR);
+
+        assertThrows(MissingSvarUtCredentialsException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    private void givenDpfMessage(FiksConfig fiks, String senderOrgnr) {
+        when(props.getFiks()).thenReturn(fiks);
+        when(props.getOrg()).thenReturn(new IntegrasjonspunktProperties.Organization().setNumber(OWN_ORGNR));
+        when(sbd.getSenderIdentifier()).thenReturn(Iso6523.of(ICD.NO_ORG, senderOrgnr));
+
+        doAnswer(inv -> {
+            ((java.util.function.Consumer<IntegrasjonspunktCertificateValidator>) inv.getArgument(0)).accept(mock(IntegrasjonspunktCertificateValidator.class));
+            return null;
+        }).when(certValidator).ifAvailable(any());
+        when(sbd.getMessageId()).thenReturn(messageId);
+        when(sbd.getType()).thenReturn("arkivmelding");
+        when(sbd.getDocumentType()).thenReturn("standard::arkivmelding");
+        when(sbd.getBusinessMessage(ArkivmeldingMessage.class)).thenReturn(Optional.empty());
+        when(nextMoveMessageOutRepository.findByMessageId(messageId)).thenReturn(Optional.empty());
+        when(conversationService.findConversation(messageId)).thenReturn(Optional.empty());
+        when(serviceRecordProvider.getServiceIdentifier(sbd)).thenReturn(ServiceIdentifier.DPF);
+        when(conversationStrategyFactory.isEnabled(ServiceIdentifier.DPF)).thenReturn(true);
+        when(svarUtServiceProvider.getIfAvailable()).thenReturn(svarUtService);
+        sbdUtilMock.when(() -> SBDUtil.isStatus(sbd)).thenReturn(false);
     }
 
     @Test
