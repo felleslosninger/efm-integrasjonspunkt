@@ -53,9 +53,18 @@ public class FiksConfig {
         private Map<String, FiksCredentials> paaVegneAv = Maps.newHashMap();
         @NotNull
         private Integer defaultTtlHours;
+        private Type type = Type.WS;
 
         private WebService ws = new WebService();
         private REST rest = new REST();
+
+        public boolean usesRest() {
+            return type == Type.REST;
+        }
+
+        public enum Type {
+            WS, REST
+        }
 
         @Data
         public static class WebService {
