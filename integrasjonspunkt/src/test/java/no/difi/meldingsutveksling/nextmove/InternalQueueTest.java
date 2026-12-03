@@ -64,6 +64,18 @@ class InternalQueueTest {
         verifyNoInteractions(deadLetterQueueHandler);
     }
 
+    /**
+     * Thrown directly by the conversation strategy (DPV): the message gets status FEIL and is removed, instead of being
+     * redelivered until the retry period has passed.
+     */
+    @Test
+    void queueInterruptExceptionRegistersErrorWithoutRedelivery() throws Exception {
+        doThrow(new QueueInterruptException("Rejected")).when(nextMoveSender).send(any());
+
+        assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
+        verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Rejected");
+    }
+
     @Test
     void queueInterruptExceptionInsidePromiseRegistersErrorWithoutRedelivery() throws Exception {
         doThrow(rejectedPromise(new QueueInterruptException("Status 400: invalid"))).when(nextMoveSender).send(any());

@@ -18,6 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static no.difi.meldingsutveksling.logging.NextMoveMessageMarkers.markerFrom;
@@ -29,6 +30,33 @@ import static no.difi.meldingsutveksling.receipt.ReceiptStatus.*;
 @Order
 @RequiredArgsConstructor
 public class DpvConversationStrategyImpl implements DpvConversationStrategy {
+
+    /**
+     * Statuser der Altinn avviser selve meldingen, f.eks. valideringsfeil. Et nytt forsøk med samme melding vil feile
+     * på samme måte. Andre statuser (bl.a. 401/403 ved utløpt eller feil token/scope, 404 ved feil URL, 408, 429 og
+     * 5xx) forsøkes på nytt, slik at meldingene ikke går tapt mens feilen rettes. 409 behandles for seg, se
+     * {@link #handleIdempotentKeyConflict}. Unntak for 400, se {@link #CONFIGURATION_ERROR_CODES}.
+     */
+    static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 413, 415, 422);
+
+    /**
+     * Feilkoder ({@code errorCode} i svaret) som Altinn gir med status 400, men som skyldes oppsett av ressurs, avsender
+     * eller mottaker, ikke selve meldingen. Når oppsettet er rettet, vil et nytt forsøk lykkes, så disse forsøkes på
+     * nytt. Se Errors.cs i <a href="https://github.com/Altinn/altinn-correspondence">altinn-correspondence</a>.
+     */
+    static final Set<Integer> CONFIGURATION_ERROR_CODES = Set.of(
+            1036, // InvalidResource: ressursen finnes ikke i ressursregisteret
+            1044, // RecipientLacksRequiredRolesForCorrespondence
+            1060, // CannotInitializeConfidentialCorrespondenceWithoutIsConfidentialFlag
+            1061, // CannotInitializeNonConfidentialCorrespondenceWithIsConfidentialFlag
+            1068, // CannotAllowForwardingOnCorrespondenceWithAuthLevel
+            1070, // CannotAllowForwardingOnConfidentialCorrespondence
+            1072, // RecipientNotInResourceAccessList
+            4002, // CouldNotFindPartyUuid
+            4003, // InvalidPartyId
+            4009, // IncorrectResourceType
+            4010  // IncorrectCorrespondenceResourceType
+    );
 
     private final ConversationService conversationService;
     private final AltinnDPVService altinnService;
@@ -55,7 +83,11 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
                 handleIdempotentKeyConflict(message, e);
                 return;
             }
-            if (e.getStatusCode() != null && e.getStatusCode().is4xxClientError()) {
+            if (isPermanentError(e)) {
+                // Avbryter køen slik at meldingen får status FEIL med en gang, i stedet for å bli forsøkt sendt
+                // på nytt i opptil difi.move.queue.maximum-retry-hours før den havner på DLQ.
+                // QueueInterruptException har ingen cause, så stacktracen logges her.
+                log.warn(markerFrom(message), "Altinn rejected message [{}] - will not retry", message.getMessageId(), e);
                 throw new QueueInterruptException(e.getMessage());
             }
             throw e;
@@ -65,6 +97,17 @@ public class DpvConversationStrategyImpl implements DpvConversationStrategy {
             .ifPresent(conversation -> conversationService.save(conversation
                 .setExternalSystemReference(correspondenceid.toString())));
 
+    }
+
+    private static boolean isPermanentError(CorrespondenceApiException e) {
+        return e.getStatusCode() != null
+                && PERMANENT_ERRORS.contains(e.getStatusCode().value())
+                && !isConfigurationError(e);
+    }
+
+    private static boolean isConfigurationError(CorrespondenceApiException e) {
+        // Set.of(...).contains(null) kaster NullPointerException
+        return e.getErrorCode() != null && CONFIGURATION_ERROR_CODES.contains(e.getErrorCode());
     }
 
     private void handleIdempotentKeyConflict(NextMoveOutMessage message, CorrespondenceApiException e) {

@@ -57,16 +57,28 @@ public class InternalQueue {
         try {
             MDC.put(NextMoveConsts.CORRELATION_ID, nextMoveMessage.getMessageId());
             nextMoveSender.send(nextMoveMessage);
+        } catch (QueueInterruptException e) {
+            // Thrown directly by the conversation strategy, e.g. DPV
+            interrupt(nextMoveMessage, e);
         } catch (PromiseRuntimeException e) {
-            if (e.getCause() instanceof QueueInterruptException) {
-                log.error("Caught interrupting exception, registering error and removing message from queue. Error was: {}", e.getCause().getMessage());
-                deadLetterQueueHandler.handleNextMoveMessage(nextMoveMessage, e.getCause().getMessage());
+            // Thrown from within a promise, e.g. DPF
+            if (e.getCause() instanceof QueueInterruptException qie) {
+                interrupt(nextMoveMessage, qie);
             } else {
                 throw e;
             }
         } catch (NextMoveException e) {
             throw new NextMoveRuntimeException("Unable to send NextMove message", e);
         }
+    }
+
+    /**
+     * The message can not be delivered, and a new attempt would fail the same way. Registers status FEIL and removes
+     * the message, instead of letting it be redelivered until {@code difi.move.queue.maximum-retry-hours} has passed.
+     */
+    private void interrupt(NextMoveOutMessage nextMoveMessage, QueueInterruptException e) {
+        log.error("Caught interrupting exception, registering error and removing message from queue. Error was: {}", e.getMessage());
+        deadLetterQueueHandler.handleNextMoveMessage(nextMoveMessage, e.getMessage());
     }
 
     /**

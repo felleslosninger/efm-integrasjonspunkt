@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.altinnv3.dpv;
 
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.cfg.DateTimeFeature;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.module.SimpleModule;
@@ -157,10 +158,37 @@ public class CorrespondenceApiClient {
             ;
     }
 
-    private void getCorrespondenceApiException(HttpRequest request, ClientHttpResponse response) throws IOException {
+    void getCorrespondenceApiException(HttpRequest request, ClientHttpResponse response) throws IOException {
         var prefix = "Correspondence api error: %s [%s]".formatted(request.getURI(), request.getURI().getPath());
-        var details = ProblemDetailsParser.parseClientHttpResponse(prefix, response);
-        throw new CorrespondenceApiException(details, response.getStatusCode());
+        byte[] body;
+        try {
+            body = response.getBody().readAllBytes();
+        } catch (IOException e) {
+            // Without the body the error code is unknown, so it can't be told whether the error is permanent. Thrown
+            // without status code, so that the message is retried, as for other transport errors.
+            throw new CorrespondenceApiException("%s: %d, unable to read response body: %s".formatted(
+                prefix, response.getStatusCode().value(), e.getMessage()), e);
+        }
+        var details = ProblemDetailsParser.parse(prefix, response.getStatusCode(), body);
+        throw new CorrespondenceApiException(details, response.getStatusCode(), parseErrorCode(body));
+    }
+
+    /**
+     * Altinn puts its error code (see Errors.cs in altinn-correspondence) in the ProblemDetails body as
+     * {@code errorCode}, as a number, e.g. {@code 1036}. A string such as {@code "CORR-01036"} is accepted as well.
+     *
+     * @return the error code, or null if the body has none
+     */
+    Integer parseErrorCode(byte[] body) {
+        try {
+            JsonNode errorCode = objectMapper.readTree(body).get("errorCode");
+            if (errorCode == null || errorCode.isNull()) return null;
+            if (errorCode.isIntegralNumber()) return errorCode.intValue();
+            String digits = errorCode.asString().replaceAll("\\D", "");
+            return digits.isEmpty() ? null : Integer.valueOf(digits);
+        } catch (RuntimeException e) {
+            return null;
+        }
     }
 
     private void addJacksonAsConverter(List<HttpMessageConverter<?>> converters) {

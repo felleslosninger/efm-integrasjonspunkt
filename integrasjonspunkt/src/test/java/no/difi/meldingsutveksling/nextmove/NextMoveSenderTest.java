@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.altinnv3.dpv.AltinnDPVService;
 import no.difi.meldingsutveksling.altinnv3.dpv.CorrespondenceApiException;
 import no.difi.meldingsutveksling.api.ConversationService;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -84,6 +86,26 @@ public class NextMoveSenderTest {
         assertEquals(existingCorrespondenceId.toString(), conversation.getExternalSystemReference());
         verify(conversationService).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
         verify(messagePersister).delete(message.getMessageId());
+    }
+
+    // End-to-end: NextMoveSender -> (ekte) DpvConversationStrategyImpl -> AltinnDPVService (mocket).
+    // Altinn avviser meldingen: QueueInterruptException må nå fram til InternalQueue uendret, slik at meldingen får
+    // status FEIL med en gang. Meldingen skal ikke få status SENDT, og filene skal ikke slettes her.
+    @Test
+    public void send_propagatesQueueInterruptException_whenAltinnRejectsDpvMessage() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DIGITAL_DPV_MESSAGE;
+        DpvConversationStrategyImpl dpvStrategy = new DpvConversationStrategyImpl(conversationService, altinnDPVService);
+
+        when(conversationService.findConversation(message.getMessageId())).thenReturn(Optional.empty());
+        when(sbdService.isExpired(message.getSbd())).thenReturn(false);
+        when(strategyFactory.getStrategy(message.getServiceIdentifier())).thenReturn(Optional.of(dpvStrategy));
+        when(altinnDPVService.send(message)).thenThrow(new CorrespondenceApiException("Rejected", HttpStatus.BAD_REQUEST));
+
+        assertThrows(QueueInterruptException.class, () -> newSender().send(message));
+
+        verify(conversationService, never()).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
+        verifyNoInteractions(messagePersister, businessMessageFileRepository);
+        verify(messageRepo, never()).deleteMessageById(any());
     }
 
     // Køen kan levere en melding på nytt etter at den er sendt og filene slettet (f.eks. når kvitteringen mot
