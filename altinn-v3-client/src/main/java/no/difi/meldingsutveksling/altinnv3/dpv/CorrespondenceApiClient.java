@@ -158,14 +158,16 @@ public class CorrespondenceApiClient {
             ;
     }
 
-    private void getCorrespondenceApiException(HttpRequest request, ClientHttpResponse response) throws IOException {
+    void getCorrespondenceApiException(HttpRequest request, ClientHttpResponse response) throws IOException {
         var prefix = "Correspondence api error: %s [%s]".formatted(request.getURI(), request.getURI().getPath());
         byte[] body;
         try {
             body = response.getBody().readAllBytes();
         } catch (IOException e) {
+            // Without the body the error code is unknown, so it can't be told whether the error is permanent. Thrown
+            // without status code, so that the message is retried, as for other transport errors.
             throw new CorrespondenceApiException("%s: %d, unable to read response body: %s".formatted(
-                prefix, response.getStatusCode().value(), e.getMessage()), response.getStatusCode());
+                prefix, response.getStatusCode().value(), e.getMessage()), e);
         }
         var details = ProblemDetailsParser.parse(prefix, response.getStatusCode(), body);
         throw new CorrespondenceApiException(details, response.getStatusCode(), parseErrorCode(body));
