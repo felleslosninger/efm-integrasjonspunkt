@@ -7,30 +7,19 @@ import no.difi.meldingsutveksling.ServiceIdentifier;
 public class ValidationGroupFactory {
 
     public static Class<?> toDocumentType(no.difi.meldingsutveksling.MessageType in) {
-        switch (in) {
-            case ARKIVMELDING:
-                return NextMoveValidationGroups.MessageType.Arkivmelding.class;
-            case ARKIVMELDING_KVITTERING:
-                return NextMoveValidationGroups.MessageType.ArkivmeldingKvittering.class;
-            case AVTALT:
-                return NextMoveValidationGroups.MessageType.Avtalt.class;
-            case DIALOGMELDING:
-                return NextMoveValidationGroups.MessageType.Dialogmelding.class;
-            case PRINT:
-                return NextMoveValidationGroups.MessageType.Print.class;
-            case DIGITAL:
-                return NextMoveValidationGroups.MessageType.Digital.class;
-            case DIGITAL_DPV:
-                return NextMoveValidationGroups.MessageType.DigitalDpv.class;
-            case INNSYNSKRAV:
-                return NextMoveValidationGroups.MessageType.Innsynskrav.class;
-            case PUBLISERING:
-                return NextMoveValidationGroups.MessageType.Publisering.class;
-            case EINNSYN_KVITTERING:
-                return NextMoveValidationGroups.MessageType.EInnsynKvittering.class;
-            default:
-                return null;
-        }
+        return switch (in) {
+            case ARKIVMELDING -> NextMoveValidationGroups.MessageType.Arkivmelding.class;
+            case ARKIVMELDING_KVITTERING -> NextMoveValidationGroups.MessageType.ArkivmeldingKvittering.class;
+            case AVTALT -> NextMoveValidationGroups.MessageType.Avtalt.class;
+            case DIALOGMELDING -> NextMoveValidationGroups.MessageType.Dialogmelding.class;
+            case PRINT -> NextMoveValidationGroups.MessageType.Print.class;
+            case DIGITAL -> NextMoveValidationGroups.MessageType.Digital.class;
+            case DIGITAL_DPV -> NextMoveValidationGroups.MessageType.DigitalDpv.class;
+            case INNSYNSKRAV -> NextMoveValidationGroups.MessageType.Innsynskrav.class;
+            case PUBLISERING -> NextMoveValidationGroups.MessageType.Publisering.class;
+            case EINNSYN_KVITTERING -> NextMoveValidationGroups.MessageType.EInnsynKvittering.class;
+            default -> null;
+        };
     }
 
     public static Class<?> toServiceIdentifier(ServiceIdentifier serviceIdentifier) {
