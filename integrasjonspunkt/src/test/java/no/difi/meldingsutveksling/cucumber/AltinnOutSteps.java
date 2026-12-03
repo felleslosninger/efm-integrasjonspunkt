@@ -92,7 +92,7 @@ public class AltinnOutSteps {
         );
 
         List<LoggedRequest> uploaded = wireMockServer.findAll(postRequestedFor(urlEqualTo("/broker/api/v1/filetransfer/%s/upload".formatted(fileTransferId))));
-        LoggedRequest uploadedRequest = uploaded.get(0);
+        LoggedRequest uploadedRequest = uploaded.getFirst();
 
         byte[] raw = uploadedRequest.getBody();
 

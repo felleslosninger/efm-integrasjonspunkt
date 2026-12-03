@@ -32,7 +32,7 @@ public class Message {
     }
 
     Document getFirstAttachment() {
-        return attachments.get(0);
+        return attachments.getFirst();
     }
 
     Document getAttachment(String filename) {

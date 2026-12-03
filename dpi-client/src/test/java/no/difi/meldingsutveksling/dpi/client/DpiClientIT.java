@@ -413,9 +413,9 @@ class DpiClientIT {
         assertThat(ResourceUtils.toByteArray(parcel.getMainDocument().getResource()))
             .isEqualTo(ResourceUtils.toByteArray(hoveddokument));
         assertThat(parcel.getAttachments()).hasSize(1);
-        assertThat(parcel.getAttachments().get(0).getFilename()).isEqualTo("bilde.png");
-        assertThat(parcel.getAttachments().get(0).getMimeType()).isEqualTo(MediaType.IMAGE_PNG);
-        assertThat(ResourceUtils.toByteArray(parcel.getAttachments().get(0).getResource()))
+        assertThat(parcel.getAttachments().getFirst().getFilename()).isEqualTo("bilde.png");
+        assertThat(parcel.getAttachments().getFirst().getMimeType()).isEqualTo(MediaType.IMAGE_PNG);
+        assertThat(ResourceUtils.toByteArray(parcel.getAttachments().getFirst().getResource()))
             .isEqualTo(ResourceUtils.toByteArray(vedlegg));
     }
 
@@ -435,7 +435,7 @@ class DpiClientIT {
     private LoggedRequest getRecordedRequest(RequestPatternBuilder requestPattern) {
         List<LoggedRequest> recordedRequests = wireMock.findAll(requestPattern);
         assertThat(recordedRequests).hasSize(1);
-        return recordedRequests.get(0);
+        return recordedRequests.getFirst();
     }
 
     @Test
