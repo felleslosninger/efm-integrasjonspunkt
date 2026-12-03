@@ -8,13 +8,16 @@ import org.springframework.cache.annotation.Cacheable;
 @RequiredArgsConstructor
 class GetSvarUtMaskinportenToken {
 
-    private final ClientContext clientContext;
     private final JwtTokenClient jwtTokenClient;
 
+    /**
+     * @param consumerOrg {@code null} for egen organisasjon. Er også nøkkelen i cachen, slik at hver organisasjon
+     *                    får sitt eget token.
+     */
     @Cacheable("svarUt.getMaskinportenToken")
-    public String createMaskinportenToken() {
+    public String createMaskinportenToken(String consumerOrg) {
         JwtTokenInput input = new JwtTokenInput()
-            .setConsumerOrg(clientContext.getSenderOrg());
+            .setConsumerOrg(consumerOrg);
 
         return jwtTokenClient.fetchToken(input).getAccessToken();
     }

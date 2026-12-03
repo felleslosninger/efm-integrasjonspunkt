@@ -7,7 +7,9 @@ import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.NextMoveQueue;
 import no.difi.meldingsutveksling.api.StatusStrategy;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.ks.svarut.ForsendelseStatus;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtService;
+import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
 import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import no.difi.meldingsutveksling.sbd.SBDFactory;
 import no.difi.meldingsutveksling.status.Conversation;
@@ -15,10 +17,17 @@ import no.difi.meldingsutveksling.status.MessageStatus;
 import no.difi.meldingsutveksling.status.MessageStatusFactory;
 import org.jetbrains.annotations.NotNull;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.dao.DataAccessException;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.lang.reflect.UndeclaredThrowableException;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -48,20 +57,44 @@ public class DpfStatusStrategy implements StatusStrategy {
 
     public void updateStatuses(Set<Conversation> conversations) {
         // Check for missing ids first
-        Set<Conversation> missingIds = conversations.stream()
-            .filter(c -> svarUtService.getForsendelseId(c) == null)
-            .peek(c -> conversationService.registerStatus(c, noForsendelseId()))
-            .collect(Collectors.toSet());
+        Map<Conversation, String> forsendelseIds = new LinkedHashMap<>();
+        Set<Conversation> missingIds = new HashSet<>();
+        // Senders without SvarUt configuration: the lookup fails the same way for all their messages
+        Set<String> sendersWithoutConfiguration = new HashSet<>();
+        for (Conversation c : conversations) {
+            if (sendersWithoutConfiguration.contains(c.getSenderIdentifier())) {
+                continue;
+            }
+            String forsendelseId;
+            try {
+                forsendelseId = svarUtService.getForsendelseId(c);
+            } catch (Exception e) {
+                if (stopsPolling(e)) {
+                    throw e;
+                }
+                if (e instanceof SvarUtServiceException) {
+                    sendersWithoutConfiguration.add(c.getSenderIdentifier());
+                }
+                logSvarUtFailure("Could not look up forsendelseId in SvarUt for messageId=%s, sender=%s"
+                    .formatted(c.getMessageId(), c.getSenderIdentifier()), e);
+                continue;
+            }
+            if (forsendelseId == null) {
+                conversationService.registerStatus(c, noForsendelseId());
+                missingIds.add(c);
+            } else {
+                forsendelseIds.put(c, forsendelseId);
+            }
+        }
         if (!missingIds.isEmpty()) {
             log.warn("Could not find forsendelseId for the following messages: {}", missingIds.stream()
                 .map(Conversation::getMessageId).collect(Collectors.joining(", ")));
         }
 
-        conversations.stream()
-            .filter(c -> !missingIds.contains(c))
-            .collect(Collectors.groupingBy(Conversation::getSenderIdentifier, Collectors.toMap(svarUtService::getForsendelseId, c -> c)))
+        forsendelseIds.entrySet().stream()
+            .collect(Collectors.groupingBy(e -> e.getKey().getSenderIdentifier(), Collectors.toMap(Map.Entry::getValue, Map.Entry::getKey)))
             .forEach((sender, idMap) -> {
-                svarUtService.getForsendelseStatuser(sender, idMap.keySet()).forEach(s -> {
+                getForsendelseStatuser(sender, idMap.keySet()).forEach(s -> {
                     if (s == null) {
                         log.error("Skipped processing status for KS SvarUt forsendelse: status was null");
                         return;
@@ -96,6 +129,47 @@ public class DpfStatusStrategy implements StatusStrategy {
                 });
             });
 
+    }
+
+    private List<ForsendelseStatus> getForsendelseStatuser(String sender, Set<String> forsendelseIds) {
+        try {
+            return svarUtService.getForsendelseStatuser(sender, forsendelseIds);
+        } catch (Exception e) {
+            if (stopsPolling(e)) {
+                throw e;
+            }
+            logSvarUtFailure("Could not get statuses from SvarUt for sender=%s".formatted(sender), e);
+            return List.of();
+        }
+    }
+
+    /**
+     * A failure in SvarUt or Maskinporten for one sender (e.g. no SvarUt configuration, revoked delegation, timeout)
+     * must not stop status polling for the other messages. Database errors stop the poll, since the transaction may
+     * then be marked rollback-only, and so does an interrupt (e.g. at shutdown), with the interrupt flag restored.
+     */
+    private static boolean stopsPolling(Exception e) {
+        if (cause(e) instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+            return true;
+        }
+        return e instanceof DataAccessException || e instanceof TransactionException;
+    }
+
+    /**
+     * fiks-svarut-klient throws Jetty's checked exceptions (timeout, interrupt) undeclared. For advised methods of
+     * SvarUtService, such as the @Cacheable getForsendelseId, the CGLIB proxy wraps them in UndeclaredThrowableException.
+     */
+    private static Throwable cause(Exception e) {
+        return e instanceof UndeclaredThrowableException u && u.getUndeclaredThrowable() != null
+            ? u.getUndeclaredThrowable()
+            : e;
+    }
+
+    private static void logSvarUtFailure(String message, Exception e) {
+        // Logged on every poll while the message is pollable, so the stack trace only at debug
+        log.error("{}. Will retry at next poll: {}", message, cause(e).toString());
+        log.debug("SvarUt failure", e);
     }
 
     private MessageStatus noForsendelseId() {

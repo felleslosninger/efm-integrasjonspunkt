@@ -28,6 +28,7 @@ import no.difi.meldingsutveksling.ks.svarut.SvarUtService;
 import no.difi.meldingsutveksling.nextmove.ArkivmeldingMessage;
 import no.difi.meldingsutveksling.nextmove.BusinessMessageFile;
 import no.difi.meldingsutveksling.nextmove.ConversationStrategyFactory;
+import no.difi.meldingsutveksling.nextmove.DpfSettings;
 import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import no.difi.meldingsutveksling.nextmove.TimeToLiveHelper;
 import no.difi.meldingsutveksling.status.Conversation;
@@ -48,8 +49,10 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -300,6 +303,39 @@ class NextMoveValidatorTest {
         assertThrows(MissingSvarUtCredentialsException.class, () -> nextMoveValidator.validate(sbd));
     }
 
+    @Test
+    void dpf_over_rest_on_behalf_of_with_rest_paa_vegne_av_is_valid() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.REST);
+        fiks.getUt().getRest().getPaaVegneAv().put(ON_BEHALF_OF_ORGNR, new FiksConfig.SvarUt.RestPaaVegneAv());
+        givenDpfMessage(fiks, ON_BEHALF_OF_ORGNR);
+
+        assertDoesNotThrow(() -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpf_over_rest_on_behalf_of_ignores_ws_paa_vegne_av() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.REST);
+        fiks.getUt().getPaaVegneAv().put(ON_BEHALF_OF_ORGNR, new FiksConfig.FiksCredentials());
+        givenDpfMessage(fiks, ON_BEHALF_OF_ORGNR);
+
+        assertThrows(MissingSvarUtCredentialsException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpf_unknown_sender_is_rejected_before_forsendelsetyper_are_looked_up() {
+        FiksConfig fiks = new FiksConfig();
+        fiks.getUt().setType(FiksConfig.SvarUt.Type.REST);
+        givenDpfMessage(fiks, ON_BEHALF_OF_ORGNR);
+        ArkivmeldingMessage arkivmelding = new ArkivmeldingMessage();
+        arkivmelding.setDpf(new DpfSettings().setForsendelseType("Byggesak"));
+        lenient().when(sbd.getBusinessMessage(ArkivmeldingMessage.class)).thenReturn(Optional.of(arkivmelding));
+
+        assertThrows(MissingSvarUtCredentialsException.class, () -> nextMoveValidator.validate(sbd));
+        verifyNoInteractions(svarUtService);
+    }
+
     private void givenDpfMessage(FiksConfig fiks, String senderOrgnr) {
         when(props.getFiks()).thenReturn(fiks);
         when(props.getOrg()).thenReturn(new IntegrasjonspunktProperties.Organization().setNumber(OWN_ORGNR));
@@ -312,7 +348,8 @@ class NextMoveValidatorTest {
         when(sbd.getMessageId()).thenReturn(messageId);
         when(sbd.getType()).thenReturn("arkivmelding");
         when(sbd.getDocumentType()).thenReturn("standard::arkivmelding");
-        when(sbd.getBusinessMessage(ArkivmeldingMessage.class)).thenReturn(Optional.empty());
+        // Not reached when the sender is rejected
+        lenient().when(sbd.getBusinessMessage(ArkivmeldingMessage.class)).thenReturn(Optional.empty());
         when(nextMoveMessageOutRepository.findByMessageId(messageId)).thenReturn(Optional.empty());
         when(conversationService.findConversation(messageId)).thenReturn(Optional.empty());
         when(serviceRecordProvider.getServiceIdentifier(sbd)).thenReturn(ServiceIdentifier.DPF);

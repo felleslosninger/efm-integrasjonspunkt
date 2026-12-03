@@ -54,7 +54,6 @@ public class SvarUtRestClient implements SvarUtClient {
      */
     private static final Set<Integer> PERMANENT_ERRORS = Set.of(400, 413, 415, 422);
 
-    private final UUID kontoId;
     private final SendKlientV3 sendKlient;
     private final FiksRestMapper fiksMapper;
     private final ClientContext clientContext;
@@ -65,6 +64,10 @@ public class SvarUtRestClient implements SvarUtClient {
 
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
+        return clientContext.withSenderOrg(message.getSenderIdentifier(), account -> send(account.kontoId(), message, cert, reject));
+    }
+
+    private String send(UUID kontoId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
         Map<@NonNull String, InputStream> dokumentnavnToData = new HashMap<>();
         // Før mappingen, slik at arkivmeldingen også logges når mappingen feiler
         logArkivmelding(message);
@@ -164,7 +167,7 @@ public class SvarUtRestClient implements SvarUtClient {
 
     @Override
     public List<ForsendelseStatus> getForsendelseStatuser(String senderOrgnr, Set<String> forsendelseIds) {
-        return clientContext.withSenderOrg(senderOrgnr, () -> statusKlient.hentStatuser(kontoId,
+        return clientContext.withSenderOrg(senderOrgnr, account -> statusKlient.hentStatuser(account.kontoId(),
                 forsendelseIds.stream().map(fiksMapper::toUUID).toList())
             .stream()
             .map(p -> new ForsendelseStatus(p.getId().toString(), fiksStatusMapper.mapFrom(p)))
@@ -173,15 +176,15 @@ public class SvarUtRestClient implements SvarUtClient {
 
     @Override
     public String getForsendelseId(Conversation conversation) {
-        return clientContext.withSenderOrg(conversation.getSenderIdentifier(), () ->
-            eksternRefKlient.finnForsendelserKnyttetTilEksternRef(kontoId, conversation.getMessageId())
+        return clientContext.withSenderOrg(conversation.getSenderIdentifier(), account ->
+            eksternRefKlient.finnForsendelserKnyttetTilEksternRef(account.kontoId(), conversation.getMessageId())
                 .stream().findFirst().orElse(null)
         );
     }
 
     @Override
     public Collection<String> retreiveForsendelseTyper(String senderOrgnr) {
-        return typerKlient.hentForsendelsestyper();
+        return clientContext.withSenderOrg(senderOrgnr, account -> typerKlient.hentForsendelsestyper());
     }
 
 }
