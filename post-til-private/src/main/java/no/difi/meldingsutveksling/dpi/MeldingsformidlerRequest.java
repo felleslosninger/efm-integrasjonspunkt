@@ -1,7 +1,6 @@
 package no.difi.meldingsutveksling.dpi;
 
 import lombok.Builder;
-import lombok.Value;
 import no.difi.move.common.dokumentpakking.domain.Parcel;
 import no.difi.meldingsutveksling.domain.Iso6523;
 import no.difi.meldingsutveksling.domain.PersonIdentifier;
@@ -12,47 +11,45 @@ import no.difi.meldingsutveksling.nextmove.ReturnHandling;
 
 import java.time.OffsetDateTime;
 
-@Value
 @Builder
-public class MeldingsformidlerRequest {
-
-    Parcel parcel;
-    PersonIdentifier mottakerPid;
-    String subject;
-    Iso6523 sender;
-    Iso6523 onBehalfOf;
-    String avsenderIdentifikator;
-    String fakturaReferanse;
-    String messageId;
-    String conversationId;
-    String mpcId;
-    OffsetDateTime expectedResponseDateTime;
+public record MeldingsformidlerRequest(
+    Parcel parcel,
+    PersonIdentifier mottakerPid,
+    String subject,
+    Iso6523 sender,
+    Iso6523 onBehalfOf,
+    String avsenderIdentifikator,
+    String fakturaReferanse,
+    String messageId,
+    String conversationId,
+    String mpcId,
+    OffsetDateTime expectedResponseDateTime,
 
     /**
      * postkasse adresse as defined in KRR for the recipient person
      */
-    String postkasseAdresse;
+    String postkasseAdresse,
 
     /**
      * virksomhetssertifikat of the sending virksomhet
      */
-    byte[] certificate;
+    byte[] certificate,
 
     /**
      * the organization number of the postkasse provider as defined in KRR
      */
-    Iso6523 postkasseProvider;
+    Iso6523 postkasseProvider,
 
     /**
      * Needed if email notification is enabled
      * <p>
      * the email adress of the person(s) to be notified
      */
-    String emailAddress;
-    String smsVarslingstekst;
-    String emailVarslingstekst;
-    String mobileNumber;
-    boolean notifiable;
+    String emailAddress,
+    String smsVarslingstekst,
+    String emailVarslingstekst,
+    String mobileNumber,
+    boolean notifiable,
 
     /**
      * The print provider should be used if mailbox cannot be used technically or legally.
@@ -66,15 +63,15 @@ public class MeldingsformidlerRequest {
      * <p>
      * true if DPI print provider should be used instead of the preferred Digital mailbox
      */
-    boolean printProvider;
-    PostAddress postAddress;
-    PostAddress returnAddress;
-    Integer securityLevel;
-    OffsetDateTime virkningsdato;
-    String language;
-    boolean aapningskvittering;
-    PrintColor printColor;
-    PostalCategory postalCategory;
-    ReturnHandling returnHandling;
-
+    boolean printProvider,
+    PostAddress postAddress,
+    PostAddress returnAddress,
+    Integer securityLevel,
+    OffsetDateTime virkningsdato,
+    String language,
+    boolean aapningskvittering,
+    PrintColor printColor,
+    PostalCategory postalCategory,
+    ReturnHandling returnHandling
+) {
 }

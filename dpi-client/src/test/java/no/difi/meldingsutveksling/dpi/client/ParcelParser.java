@@ -1,7 +1,6 @@
 package no.difi.meldingsutveksling.dpi.client;
 
 import lombok.RequiredArgsConstructor;
-import lombok.Value;
 import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.move.common.dokumentpakking.domain.MetadataDocument;
 import no.difi.move.common.dokumentpakking.domain.Parcel;
@@ -44,7 +43,7 @@ public class ParcelParser {
     private SDPManifest getSdpManifest(Map<String, InternalDocument> documents) {
         return manifestParser.parse(
                 getDocument(documents, "manifest.xml")
-                        .getResource());
+                        .resource());
     }
 
     private InternalDocument getDocument(Map<String, InternalDocument> documents, String filename) {
@@ -55,8 +54,8 @@ public class ParcelParser {
     private Document getDocument(Map<String, InternalDocument> documents, SDPDokument sdpDokument) {
         InternalDocument document = getDocument(documents, sdpDokument.getHref());
         return Document.builder()
-                .filename(document.getFilename())
-                .resource(document.getResource())
+                .filename(document.filename())
+                .resource(document.resource())
                 .mimeType(sdpDokument.getMime())
                 .title(sdpDokument.getTittel().getValue())
                 .metadataDocument(getMetadataDocument(sdpDokument.getData()))
@@ -73,9 +72,6 @@ public class ParcelParser {
                 .build();
     }
 
-    @Value
-    private static class InternalDocument {
-        String filename;
-        Resource resource;
+    private record InternalDocument(String filename, Resource resource) {
     }
 }
