@@ -206,6 +206,18 @@ class DphClientRetryIT {
     }
 
     @Test
+    void receiveBusinessDocumentIsNotRetriedWhenConnectionClosedBeforeResponse() {
+        wireMockExtension.stubFor(post(urlEqualTo("/messages/in"))
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+        assertThatExceptionOfType(WebClientRequestException.class)
+            .isThrownBy(() -> dphClient.receiveBusinessDocument(onBehalfOf, "jwe-token"))
+            .withCauseInstanceOf(PrematureCloseException.class);
+
+        wireMockExtension.verify(1, postRequestedFor(urlEqualTo("/messages/in")));
+    }
+
+    @Test
     void markAsDownloadedIsNotRetriedWhenConnectionClosedBeforeResponse() {
         String url = "/messages/in/m-1/downloaded?receiverHerId=1111";
         wireMockExtension.stubFor(post(urlEqualTo(url))
