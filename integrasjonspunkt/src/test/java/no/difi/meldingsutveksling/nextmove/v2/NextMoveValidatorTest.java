@@ -1,10 +1,12 @@
 package no.difi.meldingsutveksling.nextmove.v2;
 
 import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.altinnv3.dpo.AltinnDPOUploadService;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.OptionalCryptoMessagePersister;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.config.AltinnFormidlingsTjenestenConfig;
+import no.difi.meldingsutveksling.config.AltinnSystemUser;
 import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.ICD;
@@ -18,6 +20,7 @@ import no.difi.meldingsutveksling.exceptions.FilenameTooShortException;
 import no.difi.meldingsutveksling.exceptions.MessageAlreadyExistsException;
 import no.difi.meldingsutveksling.exceptions.MessageChannelInvalidException;
 import no.difi.meldingsutveksling.exceptions.MessageTypeDoesNotFitDocumentTypeException;
+import no.difi.meldingsutveksling.exceptions.MissingDpoSystemUserException;
 import no.difi.meldingsutveksling.exceptions.MissingFileException;
 import no.difi.meldingsutveksling.exceptions.MissingFileTitleException;
 import no.difi.meldingsutveksling.exceptions.MissingFilenameException;
@@ -86,6 +89,10 @@ class NextMoveValidatorTest {
     private SvarUtService svarUtService;
     @Mock
     private ObjectProvider<SvarUtService> svarUtServiceProvider;
+    @Mock
+    private AltinnDPOUploadService altinnDpoUploadService;
+    @Mock
+    private ObjectProvider<AltinnDPOUploadService> altinnDpoUploadServiceProvider;
 
     private NextMoveValidator nextMoveValidator;
 
@@ -117,7 +124,8 @@ class NextMoveValidatorTest {
             nextMoveFileSizeValidator,
             props,
             certValidator,
-            svarUtServiceProvider
+            svarUtServiceProvider,
+            altinnDpoUploadServiceProvider
         );
 
         bmf = new BusinessMessageFile()
@@ -341,10 +349,7 @@ class NextMoveValidatorTest {
         when(props.getOrg()).thenReturn(new IntegrasjonspunktProperties.Organization().setNumber(OWN_ORGNR));
         when(sbd.getSenderIdentifier()).thenReturn(Iso6523.of(ICD.NO_ORG, senderOrgnr));
 
-        doAnswer(inv -> {
-            ((java.util.function.Consumer<IntegrasjonspunktCertificateValidator>) inv.getArgument(0)).accept(mock(IntegrasjonspunktCertificateValidator.class));
-            return null;
-        }).when(certValidator).ifAvailable(any());
+        givenCertificateIsValid();
         when(sbd.getMessageId()).thenReturn(messageId);
         when(sbd.getType()).thenReturn("arkivmelding");
         when(sbd.getDocumentType()).thenReturn("standard::arkivmelding");
@@ -356,6 +361,80 @@ class NextMoveValidatorTest {
         when(conversationStrategyFactory.isEnabled(ServiceIdentifier.DPF)).thenReturn(true);
         when(svarUtServiceProvider.getIfAvailable()).thenReturn(svarUtService);
         sbdUtilMock.when(() -> SBDUtil.isStatus(sbd)).thenReturn(false);
+    }
+
+    @Test
+    void dpo_sender_with_system_user_is_valid() {
+        givenDpoMessage(Iso6523.of(ICD.NO_ORG, OWN_ORGNR));
+        when(altinnDpoUploadService.findSystemUser("0192:" + OWN_ORGNR)).thenReturn(Optional.of(new AltinnSystemUser()));
+
+        assertDoesNotThrow(() -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpo_sender_without_system_user_is_rejected() {
+        givenDpoMessage(Iso6523.of(ICD.NO_ORG, ON_BEHALF_OF_ORGNR));
+        when(altinnDpoUploadService.findSystemUser("0192:" + ON_BEHALF_OF_ORGNR)).thenReturn(Optional.empty());
+
+        assertThrows(MissingDpoSystemUserException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpo_on_behalf_of_without_system_user_is_rejected() {
+        givenDpoOnBehalfOfMessage();
+        when(altinnDpoUploadService.findSystemUser("0192:" + ON_BEHALF_OF_ORGNR)).thenReturn(Optional.empty());
+
+        assertThrows(MissingDpoSystemUserException.class, () -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpo_on_behalf_of_with_system_user_is_valid() {
+        givenDpoOnBehalfOfMessage();
+        when(altinnDpoUploadService.findSystemUser("0192:" + ON_BEHALF_OF_ORGNR)).thenReturn(Optional.of(new AltinnSystemUser()));
+
+        assertDoesNotThrow(() -> nextMoveValidator.validate(sbd));
+    }
+
+    @Test
+    void dpo_sender_is_not_checked_without_upload_service() {
+        givenDpoMessage(Iso6523.of(ICD.NO_ORG, ON_BEHALF_OF_ORGNR));
+        when(altinnDpoUploadServiceProvider.getIfAvailable()).thenReturn(null);
+
+        assertDoesNotThrow(() -> nextMoveValidator.validate(sbd));
+        verifyNoInteractions(altinnDpoUploadService);
+    }
+
+    /**
+     * After OnBehalfOfNormalizer the sender is own org with the on-behalf-of org as part identifier. The system user is
+     * looked up for the part identifier, which is what DpoConversationStrategyImpl sends as.
+     */
+    private void givenDpoOnBehalfOfMessage() {
+        givenDpoMessage(Iso6523.of(ICD.NO_ORG, OWN_ORGNR, ON_BEHALF_OF_ORGNR));
+        sbdUtilMock.when(() -> SBDUtil.getPartIdentifier(sbd)).thenReturn(Optional.of(Iso6523.of(ICD.NO_ORG, ON_BEHALF_OF_ORGNR)));
+    }
+
+    private void givenDpoMessage(Iso6523 sender) {
+        when(props.getDpo()).thenReturn(new AltinnFormidlingsTjenestenConfig());
+        // Not read when there is a part identifier, or when the upload service is not available
+        lenient().when(sbd.getSenderIdentifier()).thenReturn(sender);
+
+        givenCertificateIsValid();
+        when(sbd.getMessageId()).thenReturn(messageId);
+        when(sbd.getType()).thenReturn("arkivmelding");
+        when(sbd.getDocumentType()).thenReturn("standard::arkivmelding");
+        when(nextMoveMessageOutRepository.findByMessageId(messageId)).thenReturn(Optional.empty());
+        when(conversationService.findConversation(messageId)).thenReturn(Optional.empty());
+        when(serviceRecordProvider.getServiceIdentifier(sbd)).thenReturn(ServiceIdentifier.DPO);
+        when(conversationStrategyFactory.isEnabled(ServiceIdentifier.DPO)).thenReturn(true);
+        lenient().when(altinnDpoUploadServiceProvider.getIfAvailable()).thenReturn(altinnDpoUploadService);
+        sbdUtilMock.when(() -> SBDUtil.isStatus(sbd)).thenReturn(false);
+    }
+
+    private void givenCertificateIsValid() {
+        doAnswer(inv -> {
+            ((java.util.function.Consumer<IntegrasjonspunktCertificateValidator>) inv.getArgument(0)).accept(mock(IntegrasjonspunktCertificateValidator.class));
+            return null;
+        }).when(certValidator).ifAvailable(any());
     }
 
     @Test

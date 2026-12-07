@@ -525,3 +525,56 @@ Feature: Sending a Next Move DPO message
           "disableVirusScan" : null
         }
     """
+
+  Scenario: As a user I want a DPO message on behalf of an organization without Altinn system user to be rejected
+    Given I POST the following message:
+    """
+    {
+        "standardBusinessDocumentHeader": {
+            "businessScope": {
+                "scope": [
+                    {
+                        "scopeInformation": [
+                            {
+                                "expectedResponseDateTime": "2019-05-10T00:31:52+01:00"
+                            }
+                        ],
+                        "identifier": "urn:no:difi:profile:arkivmelding:administrasjon:ver1.0",
+                        "instanceIdentifier": "37efbd4c-413d-4e2c-bbc5-257ef4a65a56",
+                        "type": "ConversationId"
+                    }
+                ]
+            },
+            "documentIdentification": {
+                "creationDateAndTime": "2019-03-25T11:35:00+01:00",
+                "instanceIdentifier": "ff88849c-e281-4809-8555-7cd54952b926",
+                "standard": "urn:no:difi:arkivmelding:xsd::arkivmelding",
+                "type": "arkivmelding",
+                "typeVersion": "2.0"
+            },
+            "headerVersion": "1.0",
+            "receiver": [
+                {
+                    "identifier": {
+                        "authority": "iso6523-actorid-upis",
+                        "value": "0192:910075918"
+                    }
+                }
+            ],
+            "sender": [
+                {
+                    "identifier": {
+                        "authority": "iso6523-actorid-upis",
+                        "value": "0192:991825827"
+                    }
+                }
+            ]
+        },
+        "arkivmelding": {
+          "sikkerhetsnivaa": 3,
+          "hoveddokument": "arkivmelding.xml"
+        }
+    }
+    """
+    Then the response status is "BAD_REQUEST"
+    And the response error message is "No Altinn system user configured for DPO sender 0192:991825827. Expected difi.move.dpo.systemUser or one of difi.move.dpo.reportees"

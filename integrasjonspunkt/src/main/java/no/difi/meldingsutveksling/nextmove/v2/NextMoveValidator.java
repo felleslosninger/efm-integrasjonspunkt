@@ -9,10 +9,12 @@ import no.arkivverket.standarder.noark5.arkivmelding.Arkivmelding;
 import no.difi.meldingsutveksling.MessageType;
 import no.difi.meldingsutveksling.NextMoveConsts;
 import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.altinnv3.dpo.AltinnDPOUploadService;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.OptionalCryptoMessagePersister;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.domain.Iso6523;
 import no.difi.meldingsutveksling.domain.NhnIdentifier;
 import no.difi.meldingsutveksling.domain.sbdh.SBDService;
 import no.difi.meldingsutveksling.domain.sbdh.SBDUtil;
@@ -32,6 +34,7 @@ import no.difi.meldingsutveksling.exceptions.MessageTypeDoesNotFitDocumentTypeEx
 import no.difi.meldingsutveksling.exceptions.MissingAddressInformationException;
 import no.difi.meldingsutveksling.exceptions.MissingArkivmeldingException;
 import no.difi.meldingsutveksling.exceptions.MissingArkivmeldingFileException;
+import no.difi.meldingsutveksling.exceptions.MissingDpoSystemUserException;
 import no.difi.meldingsutveksling.exceptions.MissingFileException;
 import no.difi.meldingsutveksling.exceptions.MissingFileTitleException;
 import no.difi.meldingsutveksling.exceptions.MissingFilenameException;
@@ -114,6 +117,7 @@ public class NextMoveValidator {
     private final IntegrasjonspunktProperties props;
     private final ObjectProvider<IntegrasjonspunktCertificateValidator> certificateValidator;
     private final ObjectProvider<SvarUtService> svarUtService;
+    private final ObjectProvider<AltinnDPOUploadService> altinnDpoUploadService;
 
     void validate(StandardBusinessDocument sbd) {
 
@@ -161,6 +165,7 @@ public class NextMoveValidator {
             }
         }
 
+        validateDpoSender(sbd, serviceIdentifier);
         validateDpfForsendelse(sbd, serviceIdentifier);
 
         if (serviceIdentifier == DPH) {
@@ -213,6 +218,20 @@ public class NextMoveValidator {
         return StringUtils.hasText(country)
             && country.equalsIgnoreCase("Norge")
             || country.equalsIgnoreCase("Norway");
+    }
+
+    private void validateDpoSender(StandardBusinessDocument sbd, ServiceIdentifier serviceIdentifier) {
+        AltinnDPOUploadService uploadService = altinnDpoUploadService.getIfAvailable();
+        if (serviceIdentifier != DPO || uploadService == null) {
+            return;
+        }
+        // DpoConversationStrategyImpl sends as the part identifier (on behalf of) when there is one
+        String sender = SBDUtil.getPartIdentifier(sbd)
+            .map(Iso6523::getIdentifier)
+            .orElseGet(() -> sbd.getSenderIdentifier().getIdentifier());
+        if (uploadService.findSystemUser(sender).isEmpty()) {
+            throw new MissingDpoSystemUserException(sender);
+        }
     }
 
     private void validateDpfForsendelse(StandardBusinessDocument sbd, ServiceIdentifier serviceIdentifier) {

@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.nextmove;
 
 import no.difi.meldingsutveksling.QueueInterruptException;
+import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryUnavailableException;
 import no.difi.move.common.io.pipe.Promise;
 import no.difi.move.common.io.pipe.PromiseRuntimeException;
@@ -82,6 +83,19 @@ class InternalQueueTest {
 
         assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
         verify(deadLetterQueueHandler).handleNextMoveMessage(message, "Status 400: invalid");
+    }
+
+    /**
+     * A status message has the same messageId as the received message it is about, so FEIL must not be registered and
+     * nothing deleted for that messageId.
+     */
+    @Test
+    void queueInterruptExceptionForStatusMessageDiscardsItWithoutTouchingReceivedMessage() throws Exception {
+        given(message.getBusinessMessage()).willReturn(new StatusMessage(ReceiptStatus.MOTTATT));
+        doThrow(new QueueInterruptException("Rejected")).when(nextMoveSender).send(any());
+
+        assertThatCode(() -> internalQueue.nextMoveListener(PAYLOAD, null)).doesNotThrowAnyException();
+        verifyNoInteractions(deadLetterQueueHandler);
     }
 
     @Test
