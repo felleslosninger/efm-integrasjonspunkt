@@ -18,9 +18,13 @@ import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.PrematureCloseException;
+import reactor.util.retry.Retry;
+import reactor.util.retry.RetrySpec;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -36,6 +40,18 @@ public class Corner2ClientImpl implements Corner2Client {
     // Start of "detail" in the 404 response from GET /messages/out/{messageId}/statuses when corner 2 has no status for
     // the message, e.g. "404006: No document status found for <messageId>". The colon keeps it from matching a UUID.
     private static final String NO_DOCUMENT_STATUS_FOUND = "404006:";
+
+    // A pooled connection may still be closed by corner 2 just as it is reused. Retry such GET requests once, on a new
+    // connection. Only when no response was received (WebClientRequestException), so nothing has been emitted or
+    // written yet and the retry cannot duplicate data. POST requests are not retried.
+    private static final RetrySpec RETRY_ONCE_ON_PREMATURE_CLOSE = Retry.max(1)
+            .filter(Corner2ClientImpl::isConnectionClosedBeforeResponse)
+            .doBeforeRetry(signal -> {
+                WebClientRequestException e = (WebClientRequestException) signal.failure();
+                log.info("DPI connection closed before response to {} {}. Retrying once.", e.getMethod(), e.getUri());
+            })
+            // Fail with the original exception rather than a RetryExhaustedException wrapping it
+            .onRetryExhaustedThrow((retrySpec, signal) -> signal.failure());
 
     private final WebClient webClient;
     private final DpiClientErrorHandler dpiClientErrorHandler;
@@ -71,6 +87,7 @@ public class Corner2ClientImpl implements Corner2Client {
                 .retrieve()
                 .onStatus(httpStatus -> httpStatus.isError() && httpStatus != HttpStatus.NOT_FOUND, this.dpiClientErrorHandler)
                 .bodyToFlux(MessageStatus.class)
+                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
                 .onErrorResume(WebClientResponseException.NotFound.class, notFound -> {
                     String body = notFound.getResponseBodyAsString();
                     // Corner 2 has no status for the message (yet), e.g. right after it was sent. Any other 404, such
@@ -98,6 +115,7 @@ public class Corner2ClientImpl implements Corner2Client {
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, this.dpiClientErrorHandler)
                 .bodyToFlux(Message.class)
+                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
                 .timeout(responseTimeout);
     }
 
@@ -109,7 +127,8 @@ public class Corner2ClientImpl implements Corner2Client {
                 .headers(h -> h.setBearerAuth(createMaskinportenToken.createMaskinportenTokenForReceiving()))
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, this.dpiClientErrorHandler)
-                .bodyToFlux(DataBuffer.class);
+                .bodyToFlux(DataBuffer.class)
+                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE);
 
         try (OutputStream outputStream = cms.getOutputStream()) {
             DataBufferUtils.write(dataBuffer, outputStream)
@@ -136,6 +155,10 @@ public class Corner2ClientImpl implements Corner2Client {
                 .onErrorResume(WebClientResponseException.NotFound.class, notFound -> Mono.empty())
                 .timeout(responseTimeout)
                 .block();
+    }
+
+    private static boolean isConnectionClosedBeforeResponse(Throwable t) {
+        return t instanceof WebClientRequestException && t.getCause() instanceof PrematureCloseException;
     }
 
 }

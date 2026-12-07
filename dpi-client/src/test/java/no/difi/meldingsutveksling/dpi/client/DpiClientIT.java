@@ -2,8 +2,10 @@ package no.difi.meldingsutveksling.dpi.client;
 
 import tools.jackson.databind.json.JsonMapper;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.matching.RequestPatternBuilder;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import com.nimbusds.jose.Payload;
 import jakarta.mail.BodyPart;
@@ -50,6 +52,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+import reactor.netty.http.client.PrematureCloseException;
 import reactor.test.StepVerifier;
 
 import java.net.URI;
@@ -328,6 +332,114 @@ class DpiClientIT {
         StepVerifier.create(dpiClient.getMessageStatuses(uuid))
             .expectError(DpiException.class)
             .verify();
+    }
+
+    @Test
+    void testGetMessageStatusesRetriesOnceWhenConnectionClosedBeforeResponse() {
+        UUID uuid = UUID.randomUUID();
+        String path = "/dpi/messages/out/%s/statuses".formatted(uuid);
+
+        // E.g. corner 2 closed a pooled keep-alive connection just as it was reused
+        wireMock.stubFor(get(urlPathEqualTo(path))
+            .inScenario("premature close")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE))
+            .willSetStateTo("connection closed"));
+        wireMock.stubFor(get(urlPathEqualTo(path))
+            .inScenario("premature close")
+            .whenScenarioStateIs("connection closed")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .withBody(ResourceUtils.toByteArray(messageStatusesResource))
+            ));
+
+        StepVerifier.create(dpiClient.getMessageStatuses(uuid))
+            .expectNextCount(2)
+            .verifyComplete();
+
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo(path)));
+    }
+
+    @Test
+    void testGetMessageStatusesFailsWhenConnectionClosedBeforeResponseTwice() {
+        UUID uuid = UUID.randomUUID();
+        String path = "/dpi/messages/out/%s/statuses".formatted(uuid);
+
+        wireMock.stubFor(get(urlPathEqualTo(path))
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+        StepVerifier.create(dpiClient.getMessageStatuses(uuid))
+            .expectErrorSatisfies(e -> assertThat(e)
+                .isInstanceOf(WebClientRequestException.class)
+                .hasCauseInstanceOf(PrematureCloseException.class))
+            .verify();
+
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo(path)));
+    }
+
+    @Test
+    void testGetMessagesRetriesOnceWhenConnectionClosedBeforeResponse() {
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/in"))
+            .inScenario("premature close")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE))
+            .willSetStateTo("connection closed"));
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/in"))
+            .inScenario("premature close")
+            .whenScenarioStateIs("connection closed")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .withBody("[]")
+            ));
+
+        StepVerifier.create(dpiClient.getMessages(new GetMessagesInput()))
+            .verifyComplete();
+
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo("/dpi/messages/in")));
+    }
+
+    @Test
+    void testGetCmsEncryptedAsiceRetriesOnceWhenConnectionClosedBeforeResponse() {
+        UUID uuid = UUID.randomUUID();
+        String path = "/dpi/downloadmessage/%s".formatted(uuid);
+        byte[] bytes = new byte[1024 * 100];
+        ThreadLocalRandom.current().nextBytes(bytes);
+
+        wireMock.stubFor(get(urlPathEqualTo(path))
+            .inScenario("premature close")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE))
+            .willSetStateTo("connection closed"));
+        wireMock.stubFor(get(urlPathEqualTo(path))
+            .inScenario("premature close")
+            .whenScenarioStateIs("connection closed")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_OCTET_STREAM_VALUE)
+                .withBody(bytes)
+            ));
+
+        InMemoryWithTempFileFallbackResource cmsEncryptedAsice = dpiClient.getCmsEncryptedAsice(URI.create("http://localhost:8900" + path));
+
+        assertThat(ResourceUtils.toByteArray(cmsEncryptedAsice)).isEqualTo(bytes);
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo(path)));
+    }
+
+    @Test
+    void testMarkAsReadIsNotRetriedWhenConnectionClosedBeforeResponse() {
+        UUID uuid = UUID.randomUUID();
+        String path = "/dpi/messages/in/%s/read".formatted(uuid);
+
+        wireMock.stubFor(post(urlPathEqualTo(path))
+            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE)));
+
+        assertThatThrownBy(() -> dpiClient.markAsRead(uuid))
+            .isInstanceOf(WebClientRequestException.class)
+            .hasCauseInstanceOf(PrematureCloseException.class);
+
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo(path)));
     }
 
     @Test
