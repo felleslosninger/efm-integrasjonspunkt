@@ -35,6 +35,8 @@ import org.apache.commons.io.IOUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -274,6 +276,58 @@ class DpiClientIT {
             .verifyComplete();
 
         wireMock.verify(getRequestedFor(urlPathEqualTo("/dpi/messages/out/%s/statuses".formatted(uuid))));
+    }
+
+    @Test
+    void testGetMessageStatusesReturnsNoStatusesWhenNotFound() {
+        UUID uuid = UUID.randomUUID();
+
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/out/%s/statuses".formatted(uuid)))
+            .willReturn(aResponse()
+                .withStatus(404)
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_PROBLEM_JSON_VALUE)
+                .withBody("""
+                    {"title":"NOT_FOUND","status":404,"detail":"404006: No document status found for %s"}""".formatted(uuid))
+            ));
+
+        StepVerifier.create(dpiClient.getMessageStatuses(uuid))
+            .verifyComplete();
+
+        wireMock.verify(getRequestedFor(urlPathEqualTo("/dpi/messages/out/%s/statuses".formatted(uuid))));
+    }
+
+    @Test
+    void testGetMessageStatusesFailsOnOtherNotFound() {
+        UUID uuid = UUID.randomUUID();
+
+        // E.g. a wrong base URL
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/out/%s/statuses".formatted(uuid)))
+            .willReturn(aResponse()
+                .withStatus(404)
+                .withBody("Not Found")
+            ));
+
+        StepVerifier.create(dpiClient.getMessageStatuses(uuid))
+            .expectErrorSatisfies(e -> assertThat(e)
+                .isInstanceOf(DpiException.class)
+                .hasMessage("404 Not Found from GET http://localhost:8900/dpi/messages/out/%s/statuses:%nNot Found".formatted(uuid)))
+            .verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {403, 500})
+    void testGetMessageStatusesFailsOnOtherErrors(int status) {
+        UUID uuid = UUID.randomUUID();
+
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/out/%s/statuses".formatted(uuid)))
+            .willReturn(aResponse()
+                .withStatus(status)
+                .withBody("{}")
+            ));
+
+        StepVerifier.create(dpiClient.getMessageStatuses(uuid))
+            .expectError(DpiException.class)
+            .verify();
     }
 
     @Test
