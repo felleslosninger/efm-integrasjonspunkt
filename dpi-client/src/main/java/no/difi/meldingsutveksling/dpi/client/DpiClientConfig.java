@@ -31,6 +31,7 @@ import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.resources.ConnectionProvider;
 
 import java.io.InputStream;
 import java.security.Security;
@@ -83,19 +84,34 @@ public class DpiClientConfig {
         return new LocalDirectoryCorner2Client(properties);
     }
 
+    // The default (global) connection pool keeps idle connections forever. Corner 2, or a load balancer in front of it,
+    // closes idle keep-alive connections after a while, and a request sent on such a connection fails with
+    // "Connection prematurely closed BEFORE response". Status polling is idle for longer than that between runs, so
+    // close idle connections ourselves well before typical idle timeouts (often 60 seconds or more).
+    @Bean(destroyMethod = "dispose")
+    @ConditionalOnProperty(prefix = "difi.move.dpi", value = "c2-type", havingValue = "web", matchIfMissing = true)
+    public ConnectionProvider dpiConnectionProvider() {
+        return ConnectionProvider.builder("dpi")
+                .maxIdleTime(Duration.ofSeconds(20))
+                .maxLifeTime(Duration.ofMinutes(5))
+                .evictInBackground(Duration.ofSeconds(30))
+                .build();
+    }
+
     @Bean
     @ConditionalOnProperty(prefix = "difi.move.dpi", value = "c2-type", havingValue = "web", matchIfMissing = true)
     public Corner2Client corner2ClientImpl(
             DpiClientErrorHandler dpiClientErrorHandler,
             CreateMaskinportenToken createMaskinportenToken,
             CreateMultipart createMultipart,
-            InMemoryWithTempFileFallbackResourceFactory resourceFactory) {
+            InMemoryWithTempFileFallbackResourceFactory resourceFactory,
+            ConnectionProvider dpiConnectionProvider) {
         return new Corner2ClientImpl(
                 WebClient.builder()
                         .baseUrl(properties.getUri())
                         .filter(logRequest())
                         .filter(logResponse())
-                        .clientConnector(new ReactorClientHttpConnector(HttpClient.create().proxyWithSystemProperties()
+                        .clientConnector(new ReactorClientHttpConnector(HttpClient.create(dpiConnectionProvider).proxyWithSystemProperties()
                                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, properties.getTimeout().getConnect())
                                 .doOnConnected(connection -> {
                                     connection.addHandlerLast(new ReadTimeoutHandler(properties.getTimeout().getRead(), TimeUnit.MILLISECONDS));
