@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.dph.client.internal;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.domain.Iso6523;
 import no.difi.meldingsutveksling.dph.client.DphException;
 import no.difi.meldingsutveksling.nhn.adapter.model.DeleteNotificationsInput;
@@ -18,6 +19,8 @@ import org.springframework.http.codec.multipart.Part;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.reactive.function.BodyInserters;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+import reactor.netty.http.client.PrematureCloseException;
 import reactor.util.retry.Retry;
 import reactor.util.retry.RetrySpec;
 
@@ -28,8 +31,21 @@ import java.util.UUID;
 import static kotlinx.serialization.builtins.BuiltinSerializersKt.ListSerializer;
 import static no.difi.meldingsutveksling.dph.client.internal.CreateMultipart.APPLICATION_JOSE;
 
+@Slf4j
 @RequiredArgsConstructor
 public class DphClientImpl implements DphClient {
+
+    // A pooled connection may still be closed by the NHN adapter just as it is reused. Retry such GET requests once, on
+    // a new connection. Only when no response was received (WebClientRequestException), so the retry cannot duplicate
+    // data. POST requests are not retried, since the adapter may already have processed the request.
+    private static final RetrySpec RETRY_ONCE_ON_PREMATURE_CLOSE = Retry.max(1)
+        .filter(DphClientImpl::isConnectionClosedBeforeResponse)
+        .doBeforeRetry(signal -> {
+            WebClientRequestException e = (WebClientRequestException) signal.failure();
+            log.info("DPH connection closed before response to {} {}. Retrying once.", e.getMethod(), e.getUri());
+        })
+        // Fail with the original exception rather than a RetryExhaustedException wrapping it
+        .onRetryExhaustedThrow((retrySpec, signal) -> signal.failure());
 
     private final WebClient webClient;
     private final CreateMultipart createMultipart;
@@ -53,6 +69,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, ListSerializer(MessageStatus.Companion.serializer())))
+            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
             .retryWhen(retrySpec)
             .block();
     }
@@ -85,6 +102,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, ListSerializer(Notification.Companion.serializer())))
+            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
             .retryWhen(retrySpec)
             .block();
     }
@@ -115,6 +133,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, IncomingMessage.Companion.serializer()))
+            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
             .retryWhen(retrySpec)
             .block();
     }
@@ -159,5 +178,9 @@ public class DphClientImpl implements DphClient {
     @Override
     public String getMaskinportenToken(Iso6523 onBehalfOf) {
         return createMaskinportenToken.createMaskinportenToken(onBehalfOf);
+    }
+
+    private static boolean isConnectionClosedBeforeResponse(Throwable t) {
+        return t instanceof WebClientRequestException && t.getCause() instanceof PrematureCloseException;
     }
 }
