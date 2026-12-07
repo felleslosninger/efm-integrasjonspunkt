@@ -30,7 +30,8 @@ public class IpMailSenderTest {
 
     @BeforeAll
     public static void beforeClass() {
-        simpleSmtpServer = new GreenMail(ServerSetupTest.SMTP);
+        // GreenMail 2.1.16+ tilbyr STARTTLS med et sertifikat som ikke matcher localhost
+        simpleSmtpServer = new GreenMail(ServerSetupTest.SMTP.startTlsEnabled(false));
     }
 
     @AfterAll
