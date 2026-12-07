@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.altinnv3.dpo;
 
 import lombok.RequiredArgsConstructor;
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.UUIDGenerator;
 import no.difi.meldingsutveksling.altinnv3.dpo.payload.ZipUtils;
 import no.difi.meldingsutveksling.config.AltinnSystemUser;
@@ -66,23 +67,25 @@ public class AltinnDPOUploadService {
 
     }
 
-    private AltinnSystemUser getAltinnSystemUserFromSenderOrgId(String senderOrgId) {
-
-        // default er å sende på vegne av seg selv
+    /**
+     * Finner systembrukeren det skal sendes med for avsenderen: egen systembruker, ellers en av reportees.
+     *
+     * @param senderOrgId avsender med ICD-prefiks, f.eks. {@code 0192:123456789}
+     */
+    public Optional<AltinnSystemUser> findSystemUser(String senderOrgId) {
         AltinnSystemUser systemUser = props.getDpo().getSystemUser();
-
-        // hvis avsender ikke er deg selv, let gjennom reportees etter korrekt systemUser
-        if (!systemUser.getOrgId().equals(senderOrgId)) {
-            if (props.getDpo().getReportees() == null) {
-                throw new BrokerApiException("Sender %s fra SBD matcher ikke systembruker og det mangler reportees i konfigurasjonen".formatted(senderOrgId));
-            } else {
-                systemUser = props.getDpo().getReportees().stream()
-                    .filter(s -> s.getOrgId().equals(senderOrgId))
-                    .findFirst().orElseThrow(() -> new BrokerApiException("Sender %s fra SBD matcher ikke konfigurerte systembrukere".formatted(senderOrgId)));
-            }
+        if (systemUser.getOrgId().equals(senderOrgId)) {
+            return Optional.of(systemUser);
         }
+        return props.getDpo().getReportees().stream()
+            .filter(s -> s.getOrgId().equals(senderOrgId))
+            .findFirst();
+    }
 
-        return systemUser;
+    private AltinnSystemUser getAltinnSystemUserFromSenderOrgId(String senderOrgId) {
+        // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal ikke ligge i køen
+        return findSystemUser(senderOrgId)
+            .orElseThrow(() -> new QueueInterruptException("Sender %s fra SBD matcher ikke konfigurerte systembrukere (difi.move.dpo.systemUser eller difi.move.dpo.reportees)".formatted(senderOrgId)));
     }
 
     private FileTransferInitalizeExt createFileTransferInitalizeExt(final StandardBusinessDocument sbd, String sendersReference) {

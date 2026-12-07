@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.altinnv3.dpo;
 
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.UUIDGenerator;
 import no.difi.meldingsutveksling.altinnv3.dpo.payload.ZipUtils;
 import no.difi.meldingsutveksling.config.AltinnFormidlingsTjenestenConfig;
@@ -30,6 +31,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.io.ByteArrayInputStream;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 
 import static java.util.Collections.emptyMap;
 
@@ -37,6 +39,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -166,11 +169,27 @@ public class AltinnUploadServiceTest {
     }
 
     @Test
-    public void shoulCallBrokerApiClient_asUnknown() {
-        var exception = assertThrows(BrokerApiException.class, () ->
+    public void unknownSenderInterruptsQueueWithoutCallingBrokerApiClient() {
+        var exception = assertThrows(QueueInterruptException.class, () ->
             altinnUploadService.send(sbdFraUkjentAvsender)
         );
-        assertEquals("Sender 0192:333333333 fra SBD matcher ikke konfigurerte systembrukere", exception.getMessage());
+        assertEquals("Sender 0192:333333333 fra SBD matcher ikke konfigurerte systembrukere (difi.move.dpo.systemUser eller difi.move.dpo.reportees)", exception.getMessage());
+        verifyNoInteractions(brokerApiClient);
+    }
+
+    @Test
+    public void findSystemUser() {
+        assertEquals(Optional.of("111111111_integrasjonspunkt_systembruker_test"),
+            altinnUploadService.findSystemUser("0192:111111111").map(AltinnSystemUser::getName));
+        assertEquals(Optional.of("222222222_integrasjonspunkt_systembruker_test"),
+            altinnUploadService.findSystemUser("0192:222222222").map(AltinnSystemUser::getName));
+        assertEquals(Optional.empty(), altinnUploadService.findSystemUser("0192:333333333"));
+    }
+
+    @Test
+    public void findSystemUserWithEmptyReportees() {
+        integrasjonspunktProperties.getDpo().setReportees(new HashSet<>());
+        assertEquals(Optional.empty(), altinnUploadService.findSystemUser("0192:222222222"));
     }
 
     @Test

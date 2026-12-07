@@ -75,8 +75,15 @@ public class InternalQueue {
     /**
      * The message can not be delivered, and a new attempt would fail the same way. Registers status FEIL and removes
      * the message, instead of letting it be redelivered until {@code difi.move.queue.maximum-retry-hours} has passed.
+     * A status message is only discarded, since its messageId belongs to the received message it is about.
      */
     private void interrupt(NextMoveOutMessage nextMoveMessage, QueueInterruptException e) {
+        if (nextMoveMessage.getBusinessMessage() instanceof StatusMessage) {
+            // A status message has the same messageId as the received message it is about. Registering FEIL and
+            // deleting by messageId would hit the received message, so the status message is only discarded.
+            log.error("Caught interrupting exception, discarding status message from queue. Error was: {}", e.getMessage());
+            return;
+        }
         log.error("Caught interrupting exception, registering error and removing message from queue. Error was: {}", e.getMessage());
         deadLetterQueueHandler.handleNextMoveMessage(nextMoveMessage, e.getMessage());
     }
