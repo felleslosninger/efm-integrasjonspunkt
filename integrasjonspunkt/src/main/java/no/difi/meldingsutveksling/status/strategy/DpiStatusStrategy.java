@@ -25,13 +25,33 @@ import java.util.Set;
 @Order
 public class DpiStatusStrategy implements StatusStrategy {
 
+    static final int MAX_CONSECUTIVE_FAILURES = 3;
+
     private final MeldingsformidlerClient meldingsformidlerClient;
     private final ConversationService conversationService;
     private final MessageStatusDecorator messageStatusDecorator;
 
     @Override
     public void checkStatus(@NotNull Set<Conversation> conversations) {
-        conversations.forEach(this::checkStatus);
+        // A failure for one conversation must not stop status polling for the remaining DPI conversations. But when
+        // several fail in a row, corner 2 or Maskinporten is most likely down or slow, and trying the rest would only
+        // hold up the status polling for all channels.
+        int consecutiveFailures = 0;
+        for (Conversation conversation : conversations) {
+            try {
+                checkStatus(conversation);
+                consecutiveFailures = 0;
+            } catch (Exception e) {
+                log.warn("Could not check DPI status for messageId={}. Will retry at next poll: {}",
+                        conversation.getMessageId(), e.toString());
+                log.debug("Could not check DPI status for messageId={}", conversation.getMessageId(), e);
+                if (++consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                    log.warn("Could not check DPI status for {} messages in a row. Skipping the remaining DPI messages until next poll.",
+                            consecutiveFailures);
+                    return;
+                }
+            }
+        }
     }
 
     private void checkStatus(Conversation conversation) {

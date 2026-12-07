@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.dpi.client.internal;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.dpi.client.Blame;
 import no.difi.meldingsutveksling.dpi.client.DpiException;
 import no.difi.meldingsutveksling.dpi.client.domain.GetMessagesInput;
@@ -28,8 +29,13 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.UUID;
 
+@Slf4j
 @RequiredArgsConstructor
 public class Corner2ClientImpl implements Corner2Client {
+
+    // Start of "detail" in the 404 response from GET /messages/out/{messageId}/statuses when corner 2 has no status for
+    // the message, e.g. "404006: No document status found for <messageId>". The colon keeps it from matching a UUID.
+    private static final String NO_DOCUMENT_STATUS_FOUND = "404006:";
 
     private final WebClient webClient;
     private final DpiClientErrorHandler dpiClientErrorHandler;
@@ -63,8 +69,18 @@ public class Corner2ClientImpl implements Corner2Client {
                 .uri("/messages/out/{messageId}/statuses", messageId)
                 .headers(h -> h.setBearerAuth(createMaskinportenToken.createMaskinportenTokenForReceiving()))
                 .retrieve()
-                .onStatus(HttpStatusCode::isError, this.dpiClientErrorHandler)
+                .onStatus(httpStatus -> httpStatus.isError() && httpStatus != HttpStatus.NOT_FOUND, this.dpiClientErrorHandler)
                 .bodyToFlux(MessageStatus.class)
+                .onErrorResume(WebClientResponseException.NotFound.class, notFound -> {
+                    String body = notFound.getResponseBodyAsString();
+                    // Corner 2 has no status for the message (yet), e.g. right after it was sent. Any other 404, such
+                    // as a wrong base URL, is still an error.
+                    if (body.contains(NO_DOCUMENT_STATUS_FOUND)) {
+                        log.debug("No DPI status found for messageId={}: {}", messageId, body);
+                        return Flux.empty();
+                    }
+                    return Flux.error(new DpiException("%s:%n%s".formatted(notFound.getMessage(), body), Blame.CLIENT));
+                })
                 .timeout(responseTimeout);
     }
 
