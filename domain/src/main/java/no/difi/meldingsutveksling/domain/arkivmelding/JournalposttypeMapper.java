@@ -4,6 +4,8 @@ import lombok.extern.slf4j.Slf4j;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalposttype;
 import no.difi.meldingsutveksling.HashBiMap;
 
+import java.util.Locale;
+
 import static com.google.common.base.Strings.isNullOrEmpty;
 
 @Slf4j
@@ -31,13 +33,20 @@ public class JournalposttypeMapper {
         return mapper.inverse().get(jpType);
     }
 
+    /**
+     * Godtar både Noark 4-kode (f.eks. "I") og Noark 5-verdi (f.eks. "Inngående dokument").
+     */
     public static Journalposttype getArkivmeldingType(String jpType) {
-        if (isNullOrEmpty(jpType) || !mapper.containsKey(jpType)) {
-            log.warn("Journalposttype \"{}\" not registered in map, defaulting to \"{}\"", jpType, mapper.inverse().get(Journalposttype.INNGÅENDE_DOKUMENT));
-            return Journalposttype.INNGÅENDE_DOKUMENT;
+        String code = jpType == null ? null : jpType.trim().toUpperCase(Locale.ROOT);
+        if (!isNullOrEmpty(code) && mapper.containsKey(code)) {
+            return mapper.get(code);
         }
 
-        return mapper.get(jpType);
+        return Noark5Values.fromValue(jpType, Journalposttype.values(), Journalposttype::value)
+            .orElseGet(() -> {
+                log.warn("Journalposttype \"{}\" not registered in map, defaulting to \"{}\"", jpType, mapper.inverse().get(Journalposttype.INNGÅENDE_DOKUMENT));
+                return Journalposttype.INNGÅENDE_DOKUMENT;
+            });
     }
 
 }
