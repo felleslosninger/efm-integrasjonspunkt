@@ -19,7 +19,6 @@ import no.difi.move.common.cert.KeystoreHelper;
 import no.difi.move.common.io.InMemoryWithTempFileFallbackResourceFactory;
 import no.difi.move.common.oauth.JwtTokenClient;
 import no.difi.move.common.oauth.JwtTokenConfig;
-import org.apache.commons.io.FileUtils;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -35,8 +34,6 @@ import reactor.netty.http.client.HttpClient;
 import reactor.netty.resources.ConnectionProvider;
 
 import java.io.InputStream;
-import java.nio.file.FileSystems;
-import java.nio.file.Path;
 import java.security.Security;
 import java.time.Clock;
 import java.time.Duration;
@@ -213,19 +210,13 @@ public class DpiClientConfig {
     }
 
     @Bean
-    @SneakyThrows
     public JsonDigitalPostSchemaValidator jsonDigitalPostSchemaValidator() {
-        Path diskCacheName = FileSystems.getDefault().getPath(System.getProperty("java.io.tmpdir"))
-                .resolve("net.jimblackler.jsonschemafriend")
-                .resolve("cache");
-        FileUtils.deleteDirectory(diskCacheName.toFile());
         return new JsonDigitalPostSchemaValidator(new Validator(), getSchemaMap());
     }
 
     @SneakyThrows
     private Map<String, Schema> getSchemaMap() {
         SchemaStore schemaStore = new SchemaStore();
-        loadSchema(schemaStore, "classpath:schema/json-schema.org/draft-07/schema");
         loadSchema(schemaStore, "classpath:schema/docs.digdir.no/schemas/common/sbdh.schema.json");
         loadSchema(schemaStore, "classpath:schema/docs.digdir.no/schemas/dpi/commons.schema.json");
         return Collections.unmodifiableMap(
