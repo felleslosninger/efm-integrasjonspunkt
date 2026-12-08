@@ -17,6 +17,11 @@ java -Dspring.profiles.active=staging -jar integrasjonspunkt/target/integrasjons
 java -Dspring.config.additional-location=file:integrasjonspunkt-minimal-dpo.properties -Dspring.profiles.active=staging -jar integrasjonspunkt/target/integrasjonspunkt-DEV-SNAPSHOT.jar
 ```
 
+Starter du `IntegrasjonspunktApplication` fra IDE-en, legg til VM-opsjonen `--enable-native-access=ALL-UNNAMED`.
+Med `java -jar` settes den av manifestet i jar-filen, og `mvn spring-boot:run` og testene setter den selv. Uten den
+feiler opplasting av store meldinger (bl.a. DPI) på Windows med Java 25 med
+`ByteBuffer derived from closeable shared sessions not supported`.
+
 Når man starter med `dev | staging | yt | production` profil så kan properties overstyres fra
 en lokal [integrasjonspunkt-local.properties](integrasjonspunkt-local.properties) fil.
 
