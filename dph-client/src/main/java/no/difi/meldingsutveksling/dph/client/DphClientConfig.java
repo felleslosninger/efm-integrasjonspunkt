@@ -37,8 +37,10 @@ import org.springframework.web.reactive.function.client.ExchangeFilterFunction;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import reactor.netty.http.client.HttpClient;
+import reactor.netty.resources.ConnectionProvider;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
 @Slf4j
@@ -61,9 +63,23 @@ public class DphClientConfig {
         return new DphClientService(dphClient, dphParcelService);
     }
 
+    // The default (global) connection pool keeps idle connections forever. The NHN adapter, or a load balancer in front
+    // of it, closes idle keep-alive connections after a while, and a request sent on such a connection fails with
+    // "Connection prematurely closed BEFORE response". Notification and status polling is idle for longer than that
+    // between runs, so close idle connections ourselves well before typical idle timeouts (often 60 seconds or more).
+    @Bean(destroyMethod = "dispose")
+    public ConnectionProvider dphConnectionProvider() {
+        return ConnectionProvider.builder("dph")
+            .maxIdleTime(Duration.ofSeconds(20))
+            .maxLifeTime(Duration.ofMinutes(5))
+            .evictInBackground(Duration.ofSeconds(30))
+            .build();
+    }
+
     @Bean
     public DphClient dphClient(DphParcelService dphParcelService,
-                               CreateMaskinportenToken dphCreateMaskinportenToken) {
+                               CreateMaskinportenToken dphCreateMaskinportenToken,
+                               ConnectionProvider dphConnectionProvider) {
         return new DphClientImpl(
             WebClient.builder()
                 .baseUrl(properties.getUri())
@@ -72,7 +88,7 @@ public class DphClientConfig {
                 )
                 .filter(logRequest())
                 .filter(logResponse())
-                .clientConnector(new ReactorClientHttpConnector(HttpClient.create().proxyWithSystemProperties()
+                .clientConnector(new ReactorClientHttpConnector(HttpClient.create(dphConnectionProvider).proxyWithSystemProperties()
                     .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, properties.getTimeout().getConnect())
                     .doOnConnected(connection -> {
                         connection.addHandlerLast(new ReadTimeoutHandler(properties.getTimeout().getRead(), TimeUnit.MILLISECONDS));
