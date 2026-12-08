@@ -1,6 +1,8 @@
 package no.difi.meldingsutveksling.nextmove;
 
 import no.arkivverket.standarder.noark5.arkivmelding.Arkivmelding;
+import no.arkivverket.standarder.noark5.arkivmelding.Journalpost;
+import no.arkivverket.standarder.noark5.arkivmelding.Saksmappe;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalposttype;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalstatus;
 import no.difi.meldingsutveksling.UUIDGenerator;
@@ -20,6 +22,7 @@ import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -169,6 +172,36 @@ class SvarInnNextMoveConverterTest {
     @Test
     void convert_ValidPackage_ShouldPass() {
         assertDoesNotThrow(() -> target.convert(svarInnPackage, reject));
+    }
+
+    @Test
+    void convert_Noark5JournalstatusOgJournalposttype_BeholdesIArkivmelding() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournalposttype(Journalposttype.UTGÅENDE_DOKUMENT.value());
+
+        target.convert(svarInnPackage, reject);
+
+        Journalpost journalpost = captureJournalpost();
+        assertEquals(Journalstatus.JOURNALFØRT, journalpost.getJournalstatus());
+        assertEquals(Journalposttype.UTGÅENDE_DOKUMENT, journalpost.getJournalposttype());
+    }
+
+    @Test
+    void convert_Noark4JournalstatusOgJournalposttype_Mappes() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournalstatus("E");
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournalposttype("U");
+
+        target.convert(svarInnPackage, reject);
+
+        Journalpost journalpost = captureJournalpost();
+        assertEquals(Journalstatus.EKSPEDERT, journalpost.getJournalstatus());
+        assertEquals(Journalposttype.UTGÅENDE_DOKUMENT, journalpost.getJournalposttype());
+    }
+
+    private Journalpost captureJournalpost() throws JAXBException {
+        ArgumentCaptor<Arkivmelding> captor = ArgumentCaptor.forClass(Arkivmelding.class);
+        verify(arkivmeldingUtilMock).marshalArkivmelding(captor.capture());
+        Saksmappe saksmappe = (Saksmappe) captor.getValue().getMappe().getFirst();
+        return (Journalpost) saksmappe.getBasisregistrering().getFirst();
     }
 
     @Test
