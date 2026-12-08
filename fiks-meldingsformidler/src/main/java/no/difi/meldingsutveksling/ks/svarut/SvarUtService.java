@@ -49,8 +49,10 @@ public class SvarUtService {
 
         promiseMaker.promise(reject -> {
             String forsendelseId = getForsendelseId(message);
-            svarUtClient.sendMessage(forsendelseId, message, toX509Certificate(serviceRecord.getPemCertificate()), reject);
-            saveForsendelseIdMapping(message.getMessageId(), forsendelseId);
+            // SOAP sends forsendelseId with the forsendelse and returns it. REST does not send it: SvarUt assigns the
+            // forsendelse an id of its own, which is the one status polling must use.
+            String svarUtForsendelseId = svarUtClient.sendMessage(forsendelseId, message, toX509Certificate(serviceRecord.getPemCertificate()), reject);
+            saveForsendelseIdMapping(message.getMessageId(), isNullOrEmpty(svarUtForsendelseId) ? forsendelseId : svarUtForsendelseId);
             return null;
         }).await();
     }
