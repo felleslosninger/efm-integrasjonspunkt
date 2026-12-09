@@ -25,12 +25,21 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriBuilder;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.Function;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.mockito.Answers.RETURNS_DEEP_STUBS;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.manyTimes;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -48,6 +57,8 @@ public class MockServerRestSteps {
 
     // this is just a dummy RestTemplate, actual code uses RestClient which is mocked as MockitoBean + Mockito
     private RestTemplate dummyServiceRegistryRestTemplate = new RestTemplate();
+
+    private final Map<URI, RestClient.RequestHeadersSpec<?>> serviceRegistryRequests = new HashMap<>();
 
     private MockServerRestTemplateCustomizer mockServerRestTemplateCustomizer;
     private DefaultResponseCreator responseCreator;
@@ -69,6 +80,7 @@ public class MockServerRestSteps {
         mockServerRestTemplateCustomizer = null;
         responseActions = null;
         Mockito.reset(restClient);
+        serviceRegistryRequests.clear();
     }
 
     private MockRestServiceServer getServer(String url) {
@@ -148,7 +160,25 @@ public class MockServerRestSteps {
     @And("^a \"([^\"]*)\" request to \"([^\"]*)\" will respond with status \"([^\"]*)\" and the following \"([^\"]*)\" in \"([^\"]*)\"$")
     public void aRestClientRequestToWillRespondWithStatusAndTheFollowingIn(String method, String url, int statusCode, String contentType, String path) throws IOException {
         var response = new String(new ClassPathResource(path).getInputStream().readAllBytes());
-        when(restClient.get().uri(URI.create(url)).retrieve().toEntity(String.class).getBody()).thenReturn(response);
+        when(serviceRegistryRequest(url).retrieve().toEntity(String.class).getBody()).thenReturn(response);
+    }
+
+    /**
+     * ServiceRegistryRestClient calls restClient.get().uri(String template, Function uriFunction), where the function
+     * expands the template. The function is applied here as RestClient does, and the request stubbed for the resulting
+     * URL is returned, so the steps can stub concrete URLs. A URL that is not stubbed gets an empty deep stub, as before.
+     */
+    private RestClient.RequestHeadersSpec<?> serviceRegistryRequest(String url) {
+        if (serviceRegistryRequests.isEmpty()) {
+            RestClient.RequestHeadersSpec<?> notStubbed = mock(RestClient.RequestHeadersSpec.class, RETURNS_DEEP_STUBS);
+            when(restClient.get().uri(anyString(), any(Function.class))).thenAnswer(invocation -> {
+                String uriTemplate = invocation.getArgument(0);
+                Function<UriBuilder, URI> uriFunction = invocation.getArgument(1);
+                URI uri = uriFunction.apply(UriComponentsBuilder.fromUriString(uriTemplate));
+                return serviceRegistryRequests.getOrDefault(uri, notStubbed);
+            });
+        }
+        return serviceRegistryRequests.computeIfAbsent(URI.create(url), u -> mock(RestClient.RequestHeadersSpec.class, RETURNS_DEEP_STUBS));
     }
 
     @And("^a \"([^\"]*)\" request to \"([^\"]*)\" will fail with status \"(\\d+)\"$")
@@ -159,7 +189,7 @@ public class MockServerRestSteps {
         RuntimeException exception = status.is5xxServerError()
             ? HttpServerErrorException.create(status, status.getReasonPhrase(), HttpHeaders.EMPTY, body, StandardCharsets.UTF_8)
             : HttpClientErrorException.create(status, status.getReasonPhrase(), HttpHeaders.EMPTY, body, StandardCharsets.UTF_8);
-        when(restClient.get().uri(URI.create(url)).retrieve().toEntity(String.class)).thenThrow(exception);
+        when(serviceRegistryRequest(url).retrieve().toEntity(String.class)).thenThrow(exception);
     }
 
     @And("^a CorrespondenceClient request to \"([^\"]*)\" will respond with the following payload:$")
