@@ -27,11 +27,13 @@ import org.springframework.test.web.client.ResponseCreator;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Optional;
 
 import static no.difi.meldingsutveksling.ServiceIdentifier.DPE;
 import static no.difi.meldingsutveksling.config.CacheConfig.CACHE_GET_SAS_KEY;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -66,12 +68,15 @@ class ServiceBusRestClientTest {
 
     private MockRestServiceServer server;
     private ServiceBusRestClient client;
-    private final Logger logger = (Logger) LoggerFactory.getLogger(ServiceBusRestClient.class);
     private final ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+    private Logger logger;
     private Level previousLogLevel;
 
     @BeforeEach
     void setUp() {
+        // Test classes run concurrently, and SLF4J hands out a SubstituteLogger while another thread initializes it
+        logger = (Logger) await().atMost(Duration.ofSeconds(10))
+                .until(() -> LoggerFactory.getLogger(ServiceBusRestClient.class), Logger.class::isInstance);
         previousLogLevel = logger.getLevel();
         logger.setLevel(Level.DEBUG);
         logAppender.start();
