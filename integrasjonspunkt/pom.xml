@@ -491,6 +491,8 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <skip>false</skip>
+                    <!-- spring-boot:run uses a classpath, so the Enable-Native-Access manifest entry below does not apply -->
+                    <jvmArguments>--enable-native-access=ALL-UNNAMED</jvmArguments>
                 </configuration>
                 <executions>
                     <execution>
@@ -500,6 +502,23 @@
                         </goals>
                     </execution>
                 </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <!-- With native access enabled, Netty (Java 25+) allocates direct buffers with malloc via
+                                 the FFM Linker instead of Arena.ofShared(). On Windows with JDK 25,
+                                 AsynchronousFileChannel rejects buffers from a shared Arena ("ByteBuffer derived from
+                                 closeable shared sessions not supported"), which breaks WebClient uploads of
+                                 file-backed resources (e.g. DPI). Only honoured when started with java -jar; IDE runs
+                                 need the VM option enable-native-access=ALL-UNNAMED (see README). -->
+                            <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>pl.project13.maven</groupId>
