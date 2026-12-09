@@ -44,9 +44,12 @@ public class ServiceRegistryRestClient {
     }
 
     public String getResource(String urlTemplate, Map<String, String> urlVariables) throws BadJWSException {
-        UriTemplate uriTemplate = new UriTemplate(baseUrl.toString().concat("/").concat(urlTemplate));
-        var uri = uriTemplate.expand(urlVariables);
-        RestClient.RequestHeadersSpec<?> spec = restClient.get().uri(uri);
+        // Pass the template to RestClient, so the http.client.requests metrics are tagged with the template
+        // (e.g. /identifier/{identifier}) instead of one uri tag per receiver. The URI is still expanded with
+        // UriTemplate: RestClient's own expansion would encode ':' in path variables (e.g. process identifiers).
+        String template = baseUrl.toString().concat("/").concat(urlTemplate);
+        RestClient.RequestHeadersSpec<?> spec = restClient.get()
+            .uri(template, uriBuilder -> new UriTemplate(template).expand(urlVariables));
 
         if (props.getFeature().isEnableBetaFeatures()) {
             spec = spec.header(X_ENABLE_BETA_FEATURES, "true");
