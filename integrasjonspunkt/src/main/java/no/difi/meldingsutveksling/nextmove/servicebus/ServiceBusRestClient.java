@@ -11,6 +11,8 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.http.*;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -104,11 +106,36 @@ public class ServiceBusRestClient {
             } catch (JacksonException e) {
                 log.error("Error extracting ServiceBusPayload from message id=%s".formatted(messageId), e);
             }
-        } catch (ResourceAccessException | JacksonException e) {
+        } catch (JacksonException e) {
             log.error("Polling of DPE messages failed with: {}", e.getLocalizedMessage());
+            return Optional.empty();
+        } catch (ResourceAccessException e) {
+            logTransientPollingFailure(e);
+            return Optional.empty();
+        } catch (RestClientResponseException e) {
+            // Service Bus answers e.g. 500 "Error during communication with Service Bus ... retry" on transient
+            // failures. If a message was locked anyway, the lock expires and it is delivered again at a later polling.
+            if (isTransient(e.getStatusCode())) {
+                logTransientPollingFailure(e);
+            } else {
+                log.error("Polling of DPE messages failed: {}", e.getMessage());
+                log.debug("Polling of DPE messages failed", e);
+            }
             return Optional.empty();
         }
         return Optional.empty();
+    }
+
+    private static boolean isTransient(HttpStatusCode status) {
+        return status.is5xxServerError()
+                || HttpStatus.UNAUTHORIZED.isSameCodeAs(status) // SAS key cache is cleared by ServiceBusRestErrorHandler
+                || HttpStatus.REQUEST_TIMEOUT.isSameCodeAs(status)
+                || HttpStatus.TOO_MANY_REQUESTS.isSameCodeAs(status);
+    }
+
+    private static void logTransientPollingFailure(RestClientException e) {
+        log.warn("Polling of DPE messages failed, will retry at next polling: {}", e.getMessage());
+        log.debug("Polling of DPE messages failed", e);
     }
 
     public void getAllMessagesRest() {
@@ -131,7 +158,17 @@ public class ServiceBusRestClient {
                         ? new ByteArrayResource(Base64.getDecoder().decode(msg.getPayload().getAsic()))
                         : null;
                 nextMoveQueue.enqueueIncomingMessage(msg.getPayload().getSbd(), DPE, asicResource);
-                deleteMessage(msg);
+                try {
+                    deleteMessage(msg);
+                } catch (RestClientResponseException | ResourceAccessException e) {
+                    // The message is already enqueued. Service Bus delivers it again when the lock expires,
+                    // and it is then discarded as a duplicate if it is still on the queue.
+                    String sbdMessageId = msg.getPayload().getSbd().getMessageId();
+                    log.warn("Deleting DPE message [messageId={}, serviceBusMessageId={}] from Service Bus failed: {}",
+                            sbdMessageId, msg.getMessageId(), e.getMessage());
+                    log.debug("Deleting DPE message [messageId={}, serviceBusMessageId={}] from Service Bus failed",
+                            sbdMessageId, msg.getMessageId(), e);
+                }
             }
         }
     }

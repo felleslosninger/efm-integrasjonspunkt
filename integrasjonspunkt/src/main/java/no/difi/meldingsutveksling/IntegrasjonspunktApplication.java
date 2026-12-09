@@ -8,11 +8,13 @@ import no.difi.meldingsutveksling.spring.IntegrasjonspunktLocalPropertyEnvironme
 import no.idporten.validators.identifier.PersonIdentifierValidator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.support.SpringBootServletInitializer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Role;
 import org.springframework.validation.Validator;
 
 import java.io.IOException;
@@ -25,7 +27,12 @@ public class IntegrasjonspunktApplication extends SpringBootServletInitializer {
 
     private static final Logger log = LoggerFactory.getLogger(IntegrasjonspunktApplication.class);
 
+    /**
+     * Hentes av Spring Boot sin {@code ConfigurationPropertiesBindingPostProcessor} mens post-prosessorene
+     * registreres, og er derfor merket som infrastruktur.
+     */
     @Bean
+    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
     public static Validator configurationPropertiesValidator() {
         return new IntegrasjonspunktPropertiesValidator();
     }
