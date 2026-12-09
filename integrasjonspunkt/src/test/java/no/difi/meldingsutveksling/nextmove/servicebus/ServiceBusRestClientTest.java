@@ -1,13 +1,21 @@
 package no.difi.meldingsutveksling.nextmove.servicebus;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import no.difi.meldingsutveksling.api.NextMoveQueue;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.http.HttpHeaders;
@@ -58,9 +66,17 @@ class ServiceBusRestClientTest {
 
     private MockRestServiceServer server;
     private ServiceBusRestClient client;
+    private final Logger logger = (Logger) LoggerFactory.getLogger(ServiceBusRestClient.class);
+    private final ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+    private Level previousLogLevel;
 
     @BeforeEach
     void setUp() {
+        previousLogLevel = logger.getLevel();
+        logger.setLevel(Level.DEBUG);
+        logAppender.start();
+        logger.addAppender(logAppender);
+
         IntegrasjonspunktProperties.ServiceBus serviceBus = new IntegrasjonspunktProperties.ServiceBus();
         serviceBus.setBaseUrl("servicebus.example");
         serviceBus.setUseHttps(false);
@@ -81,15 +97,42 @@ class ServiceBusRestClientTest {
                 serviceBusUtil, restTemplate);
     }
 
-    @Test
-    void receiveMessage_serverError_returnsEmpty() {
+    @AfterEach
+    void tearDown() {
+        logger.detachAppender(logAppender);
+        logger.setLevel(previousLogLevel);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = HttpStatus.class, names = {"INTERNAL_SERVER_ERROR", "BAD_GATEWAY", "SERVICE_UNAVAILABLE",
+            "GATEWAY_TIMEOUT", "UNAUTHORIZED", "REQUEST_TIMEOUT", "TOO_MANY_REQUESTS"})
+    void receiveMessage_transientError_returnsEmptyAndLogsWarnWithoutStackTrace(HttpStatus status) {
+        if (status == HttpStatus.UNAUTHORIZED) {
+            when(cacheManager.getCache(CACHE_GET_SAS_KEY)).thenReturn(mock(Cache.class));
+        }
         server.expect(requestTo(HEAD_URL)).andExpect(method(HttpMethod.POST))
-                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).body(SERVICE_BUS_ERROR));
+                .andRespond(withStatus(status).body(SERVICE_BUS_ERROR));
 
         Optional<ServiceBusMessage> message = client.receiveMessage();
 
         assertThat(message).isEmpty();
         server.verify();
+        assertLoggedOnceWithoutStackTrace(Level.WARN, "Polling of DPE messages failed, will retry at next polling");
+        assertThat(logAppender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = HttpStatus.class, names = {"FORBIDDEN", "NOT_FOUND"})
+    void receiveMessage_permanentClientError_returnsEmptyAndLogsErrorWithoutStackTrace(HttpStatus status) {
+        server.expect(requestTo(HEAD_URL)).andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(status));
+
+        Optional<ServiceBusMessage> message = client.receiveMessage();
+
+        assertThat(message).isEmpty();
+        server.verify();
+        assertLoggedOnceWithoutStackTrace(Level.ERROR, "Polling of DPE messages failed");
+        assertThat(logAppender.list).noneMatch(event -> event.getLevel() == Level.WARN);
     }
 
     @Test
@@ -144,15 +187,8 @@ class ServiceBusRestClientTest {
 
         assertThat(client.receiveMessage()).isEmpty();
         server.verify();
-    }
-
-    @Test
-    void receiveMessage_clientError_returnsEmpty() {
-        server.expect(requestTo(HEAD_URL)).andExpect(method(HttpMethod.POST))
-                .andRespond(withStatus(HttpStatus.NOT_FOUND));
-
-        assertThat(client.receiveMessage()).isEmpty();
-        server.verify();
+        assertLoggedOnceWithoutStackTrace(Level.WARN, "Polling of DPE messages failed, will retry at next polling");
+        assertThat(logAppender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
     }
 
     @Test
@@ -177,6 +213,17 @@ class ServiceBusRestClientTest {
         verify(nextMoveQueue).enqueueIncomingMessage(eq(sbd1), eq(DPE), isNull());
         verify(nextMoveQueue).enqueueIncomingMessage(eq(sbd2), eq(DPE), isNull());
         verify(nextMoveQueue).enqueueIncomingMessage(eq(sbd3), eq(DPE), isNull());
+        assertThat(logAppender.list)
+                .filteredOn(event -> event.getLevel() == Level.WARN)
+                .hasSize(2)
+                .allSatisfy(event -> {
+                    assertThat(event.getFormattedMessage()).startsWith("Deleting DPE message");
+                    assertThat(event.getThrowableProxy()).isNull();
+                });
+        assertThat(logAppender.list)
+                .filteredOn(event -> event.getLevel() == Level.DEBUG && event.getThrowableProxy() != null)
+                .hasSize(2);
+        assertThat(logAppender.list).noneMatch(event -> event.getLevel() == Level.ERROR);
     }
 
     @Test
@@ -191,6 +238,23 @@ class ServiceBusRestClientTest {
         server.verify();
         verify(cache).clear();
         verify(nextMoveQueue, never()).enqueueIncomingMessage(any(), any(), any());
+    }
+
+    /**
+     * The failure must be logged once at the given level without a stack trace, and the stack trace kept at DEBUG.
+     */
+    private void assertLoggedOnceWithoutStackTrace(Level level, String messagePrefix) {
+        assertThat(logAppender.list)
+                .filteredOn(event -> event.getLevel() == level)
+                .singleElement()
+                .satisfies(event -> {
+                    assertThat(event.getFormattedMessage()).startsWith(messagePrefix);
+                    assertThat(event.getThrowableProxy()).isNull();
+                });
+        assertThat(logAppender.list)
+                .filteredOn(event -> event.getLevel() == Level.DEBUG && event.getThrowableProxy() != null)
+                .singleElement()
+                .satisfies(event -> assertThat(event.getFormattedMessage()).startsWith("Polling of DPE messages failed"));
     }
 
     private StandardBusinessDocument givenMessageOnQueue(String messageId, String lockToken) {
