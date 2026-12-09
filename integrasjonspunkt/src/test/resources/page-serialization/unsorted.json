@@ -1,0 +1,36 @@
+{
+  "content" : [ {
+    "convId" : 2,
+    "conversationId" : "cc3740ec-c6c1-474f-a93d-7e73816ca34b",
+    "description" : "Mottatt",
+    "id" : 1,
+    "lastUpdate" : "2019-11-05T12:04:34+02:00",
+    "messageId" : "1cc3fb67-b776-4730-b017-1028b86a8b8b",
+    "status" : "MOTTATT"
+  } ],
+  "empty" : false,
+  "first" : true,
+  "last" : true,
+  "number" : 0,
+  "numberOfElements" : 1,
+  "pageable" : {
+    "offset" : 0,
+    "pageNumber" : 0,
+    "pageSize" : 5,
+    "paged" : true,
+    "sort" : {
+      "empty" : true,
+      "sorted" : false,
+      "unsorted" : true
+    },
+    "unpaged" : false
+  },
+  "size" : 5,
+  "sort" : {
+    "empty" : true,
+    "sorted" : false,
+    "unsorted" : true
+  },
+  "totalElements" : 1,
+  "totalPages" : 1
+}
