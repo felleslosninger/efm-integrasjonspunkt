@@ -1,0 +1,36 @@
+{
+  "content" : [ {
+    "convId" : 4,
+    "conversationId" : "4364a1f2-be6a-46f2-832d-c11d9b52abad",
+    "description" : "Levert",
+    "id" : 7,
+    "lastUpdate" : "2019-10-23T15:43:12+02:00",
+    "messageId" : "e424303b-9d8d-4392-b02e-14da4d3dad36",
+    "status" : "LEVERT"
+  } ],
+  "empty" : false,
+  "first" : false,
+  "last" : true,
+  "number" : 3,
+  "numberOfElements" : 1,
+  "pageable" : {
+    "offset" : 30,
+    "pageNumber" : 3,
+    "pageSize" : 10,
+    "paged" : true,
+    "sort" : {
+      "empty" : false,
+      "sorted" : true,
+      "unsorted" : false
+    },
+    "unpaged" : false
+  },
+  "size" : 10,
+  "sort" : {
+    "empty" : false,
+    "sorted" : true,
+    "unsorted" : false
+  },
+  "totalElements" : 31,
+  "totalPages" : 4
+}

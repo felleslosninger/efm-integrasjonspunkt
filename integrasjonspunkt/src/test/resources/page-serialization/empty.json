@@ -1,0 +1,28 @@
+{
+  "content" : [ ],
+  "empty" : true,
+  "first" : true,
+  "last" : true,
+  "number" : 0,
+  "numberOfElements" : 0,
+  "pageable" : {
+    "offset" : 0,
+    "pageNumber" : 0,
+    "pageSize" : 10,
+    "paged" : true,
+    "sort" : {
+      "empty" : false,
+      "sorted" : true,
+      "unsorted" : false
+    },
+    "unpaged" : false
+  },
+  "size" : 10,
+  "sort" : {
+    "empty" : false,
+    "sorted" : true,
+    "unsorted" : false
+  },
+  "totalElements" : 0,
+  "totalPages" : 0
+}

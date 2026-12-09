@@ -40,6 +40,8 @@ public class JacksonConfig {
             builder.addModules(new StandardBusinessDocumentModule(BusinessMessageType::fromType), new PartnerIdentifierModule())
                 .addModule(new SimpleModule("IsoDateTimeModule")
                     .addDeserializer(OffsetDateTime.class, new IsoDateTimeDeserializer(clock)))
+                .addModule(new SimpleModule("NextMovePageModule")
+                    .addSerializer(new PageSerializer()))
                 .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_NULL))
                 // Jackson 3 auto-detects multi-arg constructors via parameter names, which
                 // bypasses no-arg constructors that set default values (e.g. ServiceRecord,
