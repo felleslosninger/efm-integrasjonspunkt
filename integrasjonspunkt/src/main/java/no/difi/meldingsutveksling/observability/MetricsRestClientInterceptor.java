@@ -8,13 +8,20 @@ import org.springframework.http.client.ClientHttpRequestExecution;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
 
 import java.io.IOException;
 import java.net.URI;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @Component
 public class MetricsRestClientInterceptor implements ClientHttpRequestInterceptor {
+
+    // Request attribute RestClient sets to the URI template when calling uri(String template, ...),
+    // see DefaultRestClient.URI_TEMPLATE_ATTRIBUTE. MetricsRestClientInterceptorTest fails if Spring changes it.
+    static final String URI_TEMPLATE_ATTRIBUTE = RestClient.class.getName() + ".uriTemplate";
+    private static final Pattern BEFORE_PATH = Pattern.compile("^[a-zA-Z][a-zA-Z0-9+.-]*://[^/?]*");
 
     private final MeterRegistry meterRegistry;
 
@@ -31,7 +38,7 @@ public class MetricsRestClientInterceptor implements ClientHttpRequestIntercepto
 
         URI uri = request.getURI();
         String clientName = uri.getHost();
-        String sanitizedUri = uri.getPath(); // just path (no query params)
+        String sanitizedUri = getUriTag(request);
 
         try {
 
@@ -85,6 +92,25 @@ public class MetricsRestClientInterceptor implements ClientHttpRequestIntercepto
             throw ex;
         }
 
+    }
+
+    /**
+     * The uri tag is the path of the URI template (e.g. /identifier/{identifier}), like Spring's own
+     * http.client.requests observation, but without the query part of the template. The expanded path would give
+     * one tag value per identifier, and Spring Boot stops registering http.client.requests* meters after 100 uri
+     * values ("Reached the maximum number of 'uri' tags for 'http.client.requests'").
+     * Requests made without a URI template are tagged "none", as in Spring's observation.
+     */
+    static String getUriTag(HttpRequest request) {
+        if (request.getAttributes().get(URI_TEMPLATE_ATTRIBUTE) instanceof String uriTemplate) {
+            String path = BEFORE_PATH.matcher(uriTemplate).replaceFirst("");
+            int queryStart = path.indexOf('?');
+            if (queryStart >= 0) {
+                path = path.substring(0, queryStart);
+            }
+            return path.startsWith("/") ? path : "/" + path;
+        }
+        return "none";
     }
 
     private String getOutcome(String status) {
