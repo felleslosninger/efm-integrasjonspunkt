@@ -2,8 +2,11 @@ package no.difi.meldingsutveksling.exceptions;
 
 import lombok.experimental.UtilityClass;
 import no.difi.meldingsutveksling.altinnv3.dpo.BrokerApiException;
+import no.difi.meldingsutveksling.altinnv3.dpv.CorrespondenceApiException;
 import no.difi.meldingsutveksling.dpi.client.Blame;
 import no.difi.meldingsutveksling.dpi.client.DpiException;
+import no.difi.meldingsutveksling.ks.svarut.ws.SvarUtTransportException;
+import no.ks.svarut.klient.SvarUtKlientException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.web.client.ResourceAccessException;
@@ -86,14 +89,23 @@ public class TransientErrors {
             case WebClientResponseException e -> isTransient(e.getStatusCode());
             case RestClientResponseException e -> isTransient(e.getStatusCode());
             case DpiException e -> e.getBlame() == Blame.SERVER;
-            case BrokerApiException e -> e.getStatusCode().map(TransientErrors::isTransient).orElse(false);
+            // Error responses wrapped in the channel's own exception, without the original exception as cause
+            case BrokerApiException e -> e.getStatusCode().map(TransientErrors::isTransient).orElse(false); // DPO
+            case CorrespondenceApiException e -> isTransient(e.getStatusCode()); // DPV
+            // DPF, REST: only when SvarUt answers with its own JSON error, the client does not keep the HTTP status
+            case SvarUtKlientException e -> e.getErrorMessage() != null && isTransient(e.getErrorMessage().getStatus());
+            case SvarUtTransportException e -> isTransient(e.getStatusCode()); // DPF, web service
             default -> false;
         };
     }
 
     private static boolean isTransient(HttpStatusCode status) {
-        return status.is5xxServerError()
-                || HttpStatus.REQUEST_TIMEOUT.isSameCodeAs(status)
-                || HttpStatus.TOO_MANY_REQUESTS.isSameCodeAs(status);
+        return status != null && isTransient(status.value());
+    }
+
+    private static boolean isTransient(Integer status) {
+        return status != null && (status / 100 == 5
+                || status == HttpStatus.REQUEST_TIMEOUT.value()
+                || status == HttpStatus.TOO_MANY_REQUESTS.value());
     }
 }
