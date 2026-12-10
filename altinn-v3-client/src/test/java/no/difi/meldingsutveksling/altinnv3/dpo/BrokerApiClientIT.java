@@ -13,6 +13,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.springframework.http.HttpStatus;
 
 import java.util.List;
 import java.util.UUID;
@@ -246,6 +247,7 @@ class BrokerApiClientIT {
 
         var exception = assertThrows(BrokerApiException.class, () -> client.getDetails(systemUser, fileTransferId.toString()));
 
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatusCode());
         assertTrue(exception.getMessage().contains("Broker api error"), exception.getMessage());
         assertTrue(exception.getMessage().contains("File transfer not found"), exception.getMessage());
     }
@@ -258,6 +260,7 @@ class BrokerApiClientIT {
 
         var exception = assertThrows(BrokerApiException.class, () -> client.confirmDownload(systemUser, fileTransferId));
 
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getStatusCode());
         assertTrue(exception.getMessage().contains("500"), exception.getMessage());
         assertTrue(exception.getMessage().contains("No body returned"), exception.getMessage());
     }

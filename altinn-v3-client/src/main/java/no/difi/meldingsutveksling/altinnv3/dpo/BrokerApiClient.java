@@ -15,6 +15,7 @@ import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
 
@@ -123,10 +124,10 @@ public class BrokerApiClient {
             ;
     }
 
-    private void getBrokerApiException(HttpRequest request, ClientHttpResponse response) {
+    private void getBrokerApiException(HttpRequest request, ClientHttpResponse response) throws IOException {
         var prefix = "Broker api error: %s %s".formatted(request.getURI(), request.getURI().getPath());
         var details = ProblemDetailsParser.parseClientHttpResponse(prefix, response);
-        throw new BrokerApiException(details);
+        throw new BrokerApiException(details, response.getStatusCode());
     }
 
 }

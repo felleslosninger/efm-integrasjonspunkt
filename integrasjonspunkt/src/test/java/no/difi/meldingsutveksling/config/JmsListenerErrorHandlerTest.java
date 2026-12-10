@@ -1,9 +1,15 @@
 package no.difi.meldingsutveksling.config;
 
+import no.difi.meldingsutveksling.altinnv3.dpo.BrokerApiException;
+import no.difi.meldingsutveksling.altinnv3.dpv.CorrespondenceApiException;
+import no.difi.meldingsutveksling.dph.client.DphException;
 import no.difi.meldingsutveksling.dpi.MeldingsformidlerException;
 import no.difi.meldingsutveksling.dpi.client.Blame;
 import no.difi.meldingsutveksling.dpi.client.DpiException;
+import no.difi.meldingsutveksling.ks.svarut.ws.SvarUtTransportException;
 import no.difi.meldingsutveksling.nextmove.NextMoveRuntimeException;
+import no.ks.svarut.klient.ErrorMessage;
+import no.ks.svarut.klient.SvarUtKlientException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -11,6 +17,7 @@ import org.mockito.ArgumentCaptor;
 import org.slf4j.Logger;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.jms.listener.adapter.ListenerExecutionFailedException;
 import org.springframework.util.ErrorHandler;
 import org.springframework.web.client.HttpClientErrorException;
@@ -24,6 +31,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
@@ -34,11 +42,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
+import static org.springframework.http.HttpStatus.FORBIDDEN;
+import static org.springframework.http.HttpStatus.GATEWAY_TIMEOUT;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
 import static org.springframework.http.HttpStatus.REQUEST_TIMEOUT;
 import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 import static org.springframework.http.HttpStatus.TOO_MANY_REQUESTS;
 import static org.springframework.http.HttpStatus.UNAUTHORIZED;
+import static org.springframework.http.HttpStatus.UNPROCESSABLE_CONTENT;
 
 class JmsListenerErrorHandlerTest {
 
@@ -95,7 +108,22 @@ class JmsListenerErrorHandlerTest {
                 new HttpServerErrorException(SERVICE_UNAVAILABLE),
                 new HttpClientErrorException(TOO_MANY_REQUESTS),
                 WebClientResponseException.create(REQUEST_TIMEOUT.value(), "Request Timeout", HttpHeaders.EMPTY, new byte[0], null),
-                new DpiException("500 Internal Server Error", Blame.SERVER));
+                new DpiException("500 Internal Server Error", Blame.SERVER),
+                // DPO
+                new BrokerApiException("Broker api error: 503 SERVICE_UNAVAILABLE", SERVICE_UNAVAILABLE),
+                new BrokerApiException("Broker api error: 429 TOO_MANY_REQUESTS", TOO_MANY_REQUESTS),
+                // DPV
+                new CorrespondenceApiException("Correspondence api error: 502", BAD_GATEWAY),
+                new CorrespondenceApiException("Correspondence api error: 408", REQUEST_TIMEOUT, null),
+                // DPF, REST
+                svarUtKlientException(500),
+                svarUtKlientException(429),
+                // DPF, web service
+                new SvarUtTransportException("Service Unavailable [503]", SERVICE_UNAVAILABLE),
+                new SvarUtTransportException("Gateway Timeout [504]", GATEWAY_TIMEOUT),
+                // DPH: DphClientErrorHandlerImpl keeps the response as cause
+                dphException(SERVICE_UNAVAILABLE),
+                dphException(TOO_MANY_REQUESTS));
     }
 
     @ParameterizedTest
@@ -115,7 +143,37 @@ class JmsListenerErrorHandlerTest {
                 new HttpClientErrorException(UNAUTHORIZED),
                 new DpiException("400 Bad Request", Blame.CLIENT),
                 new IllegalStateException(new IOException("No such file")),
-                new NullPointerException());
+                new NullPointerException(),
+                // DPO
+                new BrokerApiException("Broker api error: 400 BAD_REQUEST", BAD_REQUEST),
+                new BrokerApiException("Broker api error: 403 FORBIDDEN", FORBIDDEN),
+                new BrokerApiException("Error while initializing file transfer. Result from initialize call to Altinn was null."),
+                // DPV
+                new CorrespondenceApiException("Correspondence api error: 400", BAD_REQUEST, 1036),
+                new CorrespondenceApiException("Correspondence api error: 404", NOT_FOUND),
+                new CorrespondenceApiException("Error when sending message to Altinn, response was null"),
+                // DPF, REST
+                svarUtKlientException(400),
+                svarUtKlientException(403),
+                svarUtKlientException(null),
+                // DPF, web service
+                new SvarUtTransportException("Unauthorized [401]", UNAUTHORIZED),
+                new SvarUtTransportException("Not Found [404]", NOT_FOUND),
+                // DPH
+                dphException(BAD_REQUEST),
+                dphException(UNPROCESSABLE_CONTENT),
+                new DphException("E", "No status"));
+    }
+
+    private static DphException dphException(HttpStatus status) {
+        WebClientResponseException response = WebClientResponseException.create(status.value(),
+                status.getReasonPhrase(), HttpHeaders.EMPTY, new byte[0], null);
+        return new DphException("E", response.getMessage(), status.value(), response);
+    }
+
+    private static SvarUtKlientException svarUtKlientException(Integer status) {
+        return new SvarUtKlientException(new ErrorMessage(null, status, "Error", null, "/api/v3/forsendelser",
+                null, "SvarUt answered " + status, null, Map.of()));
     }
 
     private String loggedWarning() {
