@@ -40,7 +40,7 @@ public class DphConversationStrategyImpl implements DphConversationStrategy {
         try {
             sendInternal(message);
         } catch (Exception e) {
-            Audit.error("Error sending message with messageId=%s to Norsk Helsenett".formatted(message.getMessageId()), markerFrom(message), e);
+            SendFailureAudit.sendFailed("Error sending message with messageId=%s to Norsk Helsenett".formatted(message.getMessageId()), markerFrom(message), e);
             throw e;
         }
 

@@ -1,0 +1,99 @@
+package no.difi.meldingsutveksling.exceptions;
+
+import lombok.experimental.UtilityClass;
+import no.difi.meldingsutveksling.altinnv3.dpo.BrokerApiException;
+import no.difi.meldingsutveksling.dpi.client.Blame;
+import no.difi.meldingsutveksling.dpi.client.DpiException;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.reactive.function.client.WebClientRequestException;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Recognizes transient errors: failures that are expected to pass when the operation is retried, such as a network
+ * error or a 5xx response from the other party.
+ */
+@UtilityClass
+public class TransientErrors {
+
+    static final int MAX_DESCRIPTION_LENGTH = 500;
+
+    /**
+     * Describes the first transient exception in the causal chain of {@code t} on one line, followed by the root cause
+     * when that says something more. Whitespace is collapsed and the description is cut after
+     * {@value #MAX_DESCRIPTION_LENGTH} characters.
+     *
+     * @return the description, or empty if no exception in the causal chain is transient
+     */
+    public static Optional<String> describe(Throwable t) {
+        List<Throwable> causalChain = causalChain(t);
+        return causalChain.stream()
+                .filter(TransientErrors::isTransient)
+                .findFirst()
+                .map(transientCause -> describe(transientCause, causalChain.getLast()));
+    }
+
+    private static String describe(Throwable transientCause, Throwable rootCause) {
+        String description = transientCause.toString();
+        if (rootCause == transientCause
+                || (rootCause.getMessage() != null && description.contains(rootCause.getMessage()))) {
+            return oneLine(description);
+        }
+        return oneLine("%s (root cause: %s)".formatted(description, rootCause));
+    }
+
+    /**
+     * The message can contain the response body from the other party, e.g. for DPI, which can span many lines.
+     */
+    private static String oneLine(String description) {
+        String oneLine = description.strip().replaceAll("\\s+", " ");
+        return oneLine.length() <= MAX_DESCRIPTION_LENGTH
+                ? oneLine
+                : oneLine.substring(0, MAX_DESCRIPTION_LENGTH) + "…";
+    }
+
+    private static List<Throwable> causalChain(Throwable t) {
+        List<Throwable> chain = new ArrayList<>();
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = t; cause != null && seen.add(cause); cause = cause.getCause()) {
+            chain.add(cause);
+        }
+        return chain;
+    }
+
+    private static boolean isTransient(Throwable t) {
+        return switch (t) {
+            // No response received: connection refused, reset or closed, DNS failure, timeout
+            case WebClientRequestException e -> true;
+            case ResourceAccessException e -> true;
+            case SocketException e -> true;
+            case SocketTimeoutException e -> true;
+            case UnknownHostException e -> true;
+            case TimeoutException e -> true;
+            case WebClientResponseException e -> isTransient(e.getStatusCode());
+            case RestClientResponseException e -> isTransient(e.getStatusCode());
+            case DpiException e -> e.getBlame() == Blame.SERVER;
+            case BrokerApiException e -> e.getStatusCode().map(TransientErrors::isTransient).orElse(false);
+            default -> false;
+        };
+    }
+
+    private static boolean isTransient(HttpStatusCode status) {
+        return status.is5xxServerError()
+                || HttpStatus.REQUEST_TIMEOUT.isSameCodeAs(status)
+                || HttpStatus.TOO_MANY_REQUESTS.isSameCodeAs(status);
+    }
+}

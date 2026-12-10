@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.config;
 
+import no.difi.meldingsutveksling.altinnv3.dpo.BrokerApiException;
 import no.difi.meldingsutveksling.dpi.MeldingsformidlerException;
 import no.difi.meldingsutveksling.dpi.client.Blame;
 import no.difi.meldingsutveksling.dpi.client.DpiException;
@@ -11,6 +12,7 @@ import org.mockito.ArgumentCaptor;
 import org.slf4j.Logger;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.jms.listener.adapter.ListenerExecutionFailedException;
 import org.springframework.util.ErrorHandler;
 import org.springframework.web.client.HttpClientErrorException;
@@ -95,7 +97,8 @@ class JmsListenerErrorHandlerTest {
                 new HttpServerErrorException(SERVICE_UNAVAILABLE),
                 new HttpClientErrorException(TOO_MANY_REQUESTS),
                 WebClientResponseException.create(REQUEST_TIMEOUT.value(), "Request Timeout", HttpHeaders.EMPTY, new byte[0], null),
-                new DpiException("500 Internal Server Error", Blame.SERVER));
+                new DpiException("500 Internal Server Error", Blame.SERVER),
+                new BrokerApiException("Broker api error", HttpStatusCode.valueOf(503)));
     }
 
     @ParameterizedTest
@@ -114,6 +117,7 @@ class JmsListenerErrorHandlerTest {
                 new HttpClientErrorException(BAD_REQUEST),
                 new HttpClientErrorException(UNAUTHORIZED),
                 new DpiException("400 Bad Request", Blame.CLIENT),
+                new BrokerApiException("Broker api error", HttpStatusCode.valueOf(403)),
                 new IllegalStateException(new IOException("No such file")),
                 new NullPointerException());
     }

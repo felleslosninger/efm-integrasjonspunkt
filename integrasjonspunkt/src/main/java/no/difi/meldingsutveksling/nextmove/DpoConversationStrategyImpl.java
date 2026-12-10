@@ -45,7 +45,12 @@ public class DpoConversationStrategyImpl implements DpoConversationStrategy {
         SBDUtil.getPartIdentifier(message.getSbd()).ifPresent(o -> message.getSbd().setSenderIdentifier(o));
 
         if (message.getFiles() == null || message.getFiles().isEmpty()) {
-            altinnUploadService.send(message.getSbd());
+            try {
+                altinnUploadService.send(message.getSbd());
+            } catch (Exception e) {
+                auditSendFailed(message, e);
+                throw e;
+            }
             return;
         }
 
@@ -56,7 +61,7 @@ public class DpoConversationStrategyImpl implements DpoConversationStrategy {
                 return null;
             }).await();
         } catch (Exception e) {
-            Audit.error("Error sending message with messageId=%s to Altinn".formatted(message.getMessageId()), markerFrom(message), e);
+            auditSendFailed(message, e);
             throw e;
         }
 
@@ -64,6 +69,10 @@ public class DpoConversationStrategyImpl implements DpoConversationStrategy {
                 message.getMessageId(), message.getServiceIdentifier()),
                 markerFrom(message));
         ifReceipt(message, mc -> messageChannelRepository.deleteByMessageId(mc.getMessageId()));
+    }
+
+    private static void auditSendFailed(NextMoveOutMessage message, Exception e) {
+        SendFailureAudit.sendFailed("Error sending message with messageId=%s to Altinn".formatted(message.getMessageId()), markerFrom(message), e);
     }
 
     private void ifReceipt(NextMoveOutMessage message, Consumer<MessageChannelEntry> consumer) {

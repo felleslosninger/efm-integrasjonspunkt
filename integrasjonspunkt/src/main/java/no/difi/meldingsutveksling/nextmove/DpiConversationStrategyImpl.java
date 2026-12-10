@@ -9,7 +9,6 @@ import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.dpi.MeldingsformidlerClient;
 import no.difi.meldingsutveksling.dpi.MeldingsformidlerException;
 import no.difi.meldingsutveksling.dpi.MeldingsformidlerRequest;
-import no.difi.meldingsutveksling.logging.Audit;
 import no.difi.meldingsutveksling.serviceregistry.SRParameter;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryLookup;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryLookupException;
@@ -51,7 +50,7 @@ public class DpiConversationStrategyImpl implements DpiConversationStrategy {
                 try {
                     meldingsformidlerClient.sendMelding(request);
                 } catch (MeldingsformidlerException e) {
-                    Audit.error("Failed to send message to DPI", markerFrom(message), e);
+                    SendFailureAudit.sendFailed("Failed to send message to DPI", markerFrom(message), e);
                     reject.reject(e);
                 }
 
