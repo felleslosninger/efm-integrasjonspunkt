@@ -12,7 +12,6 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jms.annotation.EnableJms;
 import org.springframework.jms.config.DefaultJmsListenerContainerFactory;
 import org.springframework.jms.connection.CachingConnectionFactory;
-import org.springframework.scheduling.support.TaskUtils;
 import org.springframework.util.StringUtils;
 
 import jakarta.jms.ConnectionFactory;
@@ -108,8 +107,8 @@ public class JmsConfiguration {
         DefaultJmsListenerContainerFactory factory = new DefaultJmsListenerContainerFactory();
         factory.setSessionAcknowledgeMode(Session.CLIENT_ACKNOWLEDGE);
         factory.setConnectionFactory(activeMqConnectionFactory);
-        // true = log and suppress. false would be log and propagate, see above.
-        factory.setErrorHandler(TaskUtils.getDefaultErrorHandler(true));
+        // Logs and suppresses, see above.
+        factory.setErrorHandler(new JmsListenerErrorHandler());
         // A bare number means "1 to N", i.e. dynamic scaling that creates and releases consumers at runtime. Spring
         // warns against combining that with a CachingConnectionFactory; keep the number of consumers fixed so
         // consumers are never released, even if caching ever finds its way back under the listener.
