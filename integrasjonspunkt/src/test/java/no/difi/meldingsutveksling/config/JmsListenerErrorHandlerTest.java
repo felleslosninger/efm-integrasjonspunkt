@@ -109,6 +109,9 @@ class JmsListenerErrorHandlerTest {
                 new HttpClientErrorException(TOO_MANY_REQUESTS),
                 WebClientResponseException.create(REQUEST_TIMEOUT.value(), "Request Timeout", HttpHeaders.EMPTY, new byte[0], null),
                 new DpiException("500 Internal Server Error", Blame.SERVER),
+                // DPI: DpiClientErrorHandlerImpl keeps the response as cause
+                dpiException(TOO_MANY_REQUESTS),
+                dpiException(REQUEST_TIMEOUT),
                 // DPO
                 new BrokerApiException("Broker api error: 503 SERVICE_UNAVAILABLE", SERVICE_UNAVAILABLE),
                 new BrokerApiException("Broker api error: 429 TOO_MANY_REQUESTS", TOO_MANY_REQUESTS),
@@ -142,6 +145,7 @@ class JmsListenerErrorHandlerTest {
                 new HttpClientErrorException(BAD_REQUEST),
                 new HttpClientErrorException(UNAUTHORIZED),
                 new DpiException("400 Bad Request", Blame.CLIENT),
+                dpiException(BAD_REQUEST),
                 new IllegalStateException(new IOException("No such file")),
                 new NullPointerException(),
                 // DPO
@@ -163,6 +167,16 @@ class JmsListenerErrorHandlerTest {
                 dphException(BAD_REQUEST),
                 dphException(UNPROCESSABLE_CONTENT),
                 new DphException("E", "No status"));
+    }
+
+    /**
+     * As DpiClientErrorHandlerImpl creates it for an error response from corner 2.
+     */
+    private static DpiException dpiException(HttpStatus status) {
+        WebClientResponseException response = WebClientResponseException.create(status.value(),
+                status.getReasonPhrase(), HttpHeaders.EMPTY, new byte[0], null);
+        return new DpiException(response.getMessage(), response,
+                status.is5xxServerError() ? Blame.SERVER : Blame.CLIENT);
     }
 
     private static DphException dphException(HttpStatus status) {

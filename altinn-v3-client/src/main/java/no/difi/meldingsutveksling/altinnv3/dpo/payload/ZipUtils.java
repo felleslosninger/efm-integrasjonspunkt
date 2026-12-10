@@ -5,7 +5,6 @@ import lombok.RequiredArgsConstructor;
 import no.difi.meldingsutveksling.TmpFile;
 import no.difi.meldingsutveksling.altinnv3.dpo.BrokerApiException;
 import no.difi.meldingsutveksling.altinnv3.dpo.UploadRequest;
-import no.difi.meldingsutveksling.logging.Audit;
 import no.difi.move.common.io.OutputStreamResource;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
@@ -32,7 +31,7 @@ public class ZipUtils {
         return new InputStreamResource(plumber.pipe("write Altinn zip",
             inlet -> {
                 AltinnPackage altinnPackage = AltinnPackage.from(request);
-                writeAltinnZip(request, altinnPackage, new OutputStreamResource(inlet));
+                writeAltinnZip(altinnPackage, new OutputStreamResource(inlet));
             }, reject).outlet());
     }
 
@@ -50,17 +49,13 @@ public class ZipUtils {
         }
     }
 
-    private void writeAltinnZip(UploadRequest request, AltinnPackage altinnPackage, WritableResource writableResource) {
+    // A failure is audit logged by the caller (DpoConversationStrategyImpl)
+    private void writeAltinnZip(AltinnPackage altinnPackage, WritableResource writableResource) {
         try {
             altinnPackage.write(writableResource, context);
         } catch (IOException e) {
-            auditError(request, e);
             throw new BrokerApiException("Failed to upload a message to Altinn broker service", e);
         }
-    }
-
-    private void auditError(UploadRequest request, Exception e) {
-        Audit.error("Message failed to upload to altinn", request.getMarkers(), e);
     }
 
 }
