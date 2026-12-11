@@ -2,10 +2,13 @@ package no.difi.meldingsutveksling.nextmove;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.api.ConversationService;
+import no.difi.meldingsutveksling.api.ConversationStrategy;
 import no.difi.meldingsutveksling.api.MessagePersister;
 import no.difi.meldingsutveksling.domain.sbdh.SBDService;
 import no.difi.meldingsutveksling.domain.sbdh.SBDUtil;
+import no.difi.meldingsutveksling.nextmove.message.MessageFileNotFoundException;
 import no.difi.meldingsutveksling.nextmove.v2.BusinessMessageFileRepository;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageOutRepository;
 import no.difi.meldingsutveksling.receipt.ReceiptStatus;
@@ -13,6 +16,10 @@ import no.difi.meldingsutveksling.status.Conversation;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Optional;
+import java.util.Set;
 
 import static no.difi.meldingsutveksling.logging.NextMoveMessageMarkers.markerFrom;
 
@@ -41,19 +48,23 @@ public class NextMoveSender {
                 return;
             }
         } else {
-            strategyFactory.getStrategy(msg.getServiceIdentifier())
+            ConversationStrategy strategy = strategyFactory.getStrategy(msg.getServiceIdentifier())
                     .orElseThrow(() -> {
                         String errorStr = "Cannot send message - serviceIdentifier \"%s\" not supported".formatted(
                                 msg.getServiceIdentifier());
                         log.error(markerFrom(msg), errorStr);
                         return new NextMoveRuntimeException(errorStr);
-                    }).send(msg);
+                    });
+
+            boolean sentNow = sendUnlessFilesAreMissing(strategy, msg);
 
             if (SBDUtil.isStatus(msg.getSbd())) {
                 return;
             }
 
-            conversationService.registerStatus(msg.getMessageId(), ReceiptStatus.SENDT);
+            if (sentNow) {
+                conversationService.registerStatus(msg.getMessageId(), ReceiptStatus.SENDT);
+            }
         }
 
         try {
@@ -68,6 +79,51 @@ public class NextMoveSender {
                     messageRepo.deleteMessageById(id);
                 }
         );
+    }
+
+    /**
+     * Sending fails for good when the files of the message are gone: every redelivery from the queue would fail the
+     * same way until {@code difi.move.queue.maximum-retry-hours} has passed. Why the files are gone decides what
+     * happens:
+     * <ul>
+     * <li>The message got status SENDT in the meantime - another delivery of the same message from the queue sent it
+     * and deleted the files after this delivery passed the check in {@link #send}. The message is delivered, so it is
+     * not marked as failed, and only the clean-up is (re)done.</li>
+     * <li>Otherwise the message can not be sent. A {@link QueueInterruptException} makes {@code InternalQueue}
+     * register status FEIL and remove the message right away.</li>
+     * </ul>
+     * A status message is left alone: its messageId belongs to the received message it is about, so neither the
+     * status nor the files say anything about the status message itself.
+     *
+     * @return true if the message was sent now, false if it turned out to be sent already
+     */
+    private boolean sendUnlessFilesAreMissing(ConversationStrategy strategy, NextMoveOutMessage msg) throws NextMoveException {
+        try {
+            strategy.send(msg);
+            return true;
+        } catch (NextMoveException | RuntimeException e) {
+            Optional<MessageFileNotFoundException> missingFile = findMissingFile(e);
+            if (missingFile.isEmpty() || SBDUtil.isStatus(msg.getSbd())) {
+                throw e;
+            }
+            if (isAlreadySent(msg)) {
+                log.warn(markerFrom(msg), "Files of message with id={} are missing, but the message has already been sent - ignoring duplicate delivery from the queue",
+                        msg.getMessageId());
+                return false;
+            }
+            throw new QueueInterruptException("The files of the message are missing, and the message has not been sent: %s"
+                    .formatted(missingFile.get().getMessage()));
+        }
+    }
+
+    private static Optional<MessageFileNotFoundException> findMissingFile(Throwable t) {
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable cause = t; cause != null && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof MessageFileNotFoundException missingFile) {
+                return Optional.of(missingFile);
+            }
+        }
+        return Optional.empty();
     }
 
     /**

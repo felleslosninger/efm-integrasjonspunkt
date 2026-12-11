@@ -14,6 +14,7 @@ import no.difi.meldingsutveksling.nextmove.v2.NextMoveUploadedFile;
 import no.difi.meldingsutveksling.nextmove.v2.OnBehalfOfNormalizer;
 import no.difi.meldingsutveksling.oauth2.Oauth2ClientSecurityConfig;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
@@ -95,6 +96,12 @@ class NextMoveMessageOutControllerTest {
     private NextMoveOutMessage messageMock;
     @Captor
     private ArgumentCaptor<NextMoveUploadedFile> nextMoveUploadedFileArgumentCaptor;
+
+    // The controller audit logs created and queued messages, and reads the channel of the message for that.
+    @BeforeEach
+    public void before() {
+        given(messageMock.getServiceIdentifier()).willReturn(ServiceIdentifier.DPO);
+    }
 
     @AfterEach
     public void after() {
@@ -535,6 +542,7 @@ class NextMoveMessageOutControllerTest {
                         )
                 );
 
+        verify(messageService).findMessage(ARKIVMELDING_MESSAGE_DATA.getMessageId());
         verify(messageService).deleteMessage(ARKIVMELDING_MESSAGE_DATA.getMessageId());
     }
 

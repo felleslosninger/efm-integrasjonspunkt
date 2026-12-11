@@ -11,6 +11,7 @@ import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.exceptions.DuplicateFilenameException;
 import no.difi.meldingsutveksling.exceptions.MultipartFileToLargeException;
 import no.difi.meldingsutveksling.exceptions.TimeToLiveException;
+import no.difi.meldingsutveksling.logging.Audit;
 import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import org.slf4j.MDC;
 import org.springframework.data.domain.Page;
@@ -28,6 +29,9 @@ import org.springframework.web.multipart.MultipartRequest;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+
+import static no.difi.meldingsutveksling.logging.NextMoveMessageMarkers.markerFrom;
 
 @RestController
 @Validated
@@ -73,7 +77,9 @@ public class NextMoveMessageOutController {
             });
 
         NextMoveOutMessage message = messageService.createMessage(sbd, files);
+        auditCreated(message);
         messageService.sendMessage(message.getId());
+        auditQueuedForSending(message);
         return message.getSbd();
     }
 
@@ -85,6 +91,7 @@ public class NextMoveMessageOutController {
         MDC.put(HttpHeaders.USER_AGENT, userAgent);
         onBehalfOfNormalizer.normalize(sbd);
         NextMoveOutMessage message = messageService.createMessage(sbd);
+        auditCreated(message);
         return message.getSbd();
     }
 
@@ -107,7 +114,13 @@ public class NextMoveMessageOutController {
     @Transactional
     public void deleteMessage(@PathVariable String messageId) {
         MDC.put(NextMoveConsts.CORRELATION_ID, messageId);
+        Optional<NextMoveOutMessage> message = messageService.findMessage(messageId);
         messageService.deleteMessage(messageId);
+        message.ifPresentOrElse(
+            m -> Audit.info("Message [id=%s, serviceIdentifier=%s] deleted by client".formatted(m.getMessageId(), m.getServiceIdentifier()), markerFrom(m)),
+            // The id is whatever the client put in the path - keep it from breaking up the log line
+            () -> Audit.info("Client requested deletion of message [id=%s], which is not among the outgoing messages"
+                .formatted(messageId.replaceAll("\\p{Cntrl}", "_"))));
     }
 
     @PutMapping(value = "/{messageId}")
@@ -126,5 +139,18 @@ public class NextMoveMessageOutController {
         MDC.put(NextMoveConsts.CORRELATION_ID, messageId);
         NextMoveOutMessage message = messageService.getMessage(messageId);
         messageService.sendMessage(message);
+        auditQueuedForSending(message);
+    }
+
+    // The audit lines identify the message by id and channel only. Sender and receiver are in the marker fields,
+    // where a national identity number is hashed - never put them in the text.
+    private static void auditCreated(NextMoveOutMessage message) {
+        Audit.info("Message [id=%s, serviceIdentifier=%s] created by client".formatted(message.getMessageId(), message.getServiceIdentifier()),
+            markerFrom(message));
+    }
+
+    private static void auditQueuedForSending(NextMoveOutMessage message) {
+        Audit.info("Message [id=%s, serviceIdentifier=%s] queued for sending by client".formatted(message.getMessageId(), message.getServiceIdentifier()),
+            markerFrom(message));
     }
 }

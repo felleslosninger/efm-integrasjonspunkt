@@ -7,6 +7,7 @@ import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.ConversationStrategy;
 import no.difi.meldingsutveksling.api.MessagePersister;
 import no.difi.meldingsutveksling.domain.sbdh.SBDService;
+import no.difi.meldingsutveksling.nextmove.message.MessageFileNotFoundException;
 import no.difi.meldingsutveksling.nextmove.v2.BusinessMessageFileRepository;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageOutRepository;
 import no.difi.meldingsutveksling.receipt.ReceiptStatus;
@@ -25,8 +26,11 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -180,6 +184,77 @@ public class NextMoveSenderTest {
 
         verify(strategy).send(message);
         verify(conversationService).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
+    }
+
+    // Filene til meldingen er borte, og meldingen har ikke status SENDT: nye forsøk fra køen ville feilet på samme
+    // måte til difi.move.queue.maximum-retry-hours er brukt opp. QueueInterruptException gjør at InternalQueue
+    // registrerer FEIL og fjerner meldingen med en gang. Oppryddingen gjøres der, ikke her.
+    @Test
+    public void send_throwsQueueInterruptException_whenFilesAreMissingAndMessageIsNotSent() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DPI_DIGITAL_MESSAGE;
+        ConversationStrategy strategy = mock(ConversationStrategy.class);
+
+        when(conversationService.findConversation(message.getMessageId()))
+                .thenReturn(Optional.of(conversationWithStatuses(ReceiptStatus.OPPRETTET)));
+        when(sbdService.isExpired(message.getSbd())).thenReturn(false);
+        when(strategyFactory.getStrategy(message.getServiceIdentifier())).thenReturn(Optional.of(strategy));
+        doThrow(missingFile(message)).when(strategy).send(message);
+
+        QueueInterruptException e = assertThrows(QueueInterruptException.class, () -> newSender().send(message));
+
+        assertTrue(e.getMessage().contains("filename=file-1 not found in database"), e.getMessage());
+        verify(conversationService, never()).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
+        verifyNoInteractions(messagePersister, businessMessageFileRepository);
+        verify(messageRepo, never()).deleteMessageById(any());
+    }
+
+    // To leveranser av samme melding behandles samtidig: den andre sendte meldingen, registrerte SENDT og slettet
+    // filene etter at denne hadde passert den første SENDT-sjekken. Meldingen er levert og skal ikke få FEIL. Den
+    // skal heller ikke få SENDT en gang til, men oppryddingen gjøres ferdig.
+    @Test
+    public void send_onlyCompletesCleanup_whenFilesAreMissingBecauseMessageWasSentInTheMeantime() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DPI_DIGITAL_MESSAGE;
+        ConversationStrategy strategy = mock(ConversationStrategy.class);
+
+        when(conversationService.findConversation(message.getMessageId()))
+                .thenReturn(Optional.of(conversationWithStatuses(ReceiptStatus.OPPRETTET)))
+                .thenReturn(Optional.of(conversationWithStatuses(ReceiptStatus.OPPRETTET, ReceiptStatus.SENDT)));
+        when(sbdService.isExpired(message.getSbd())).thenReturn(false);
+        when(strategyFactory.getStrategy(message.getServiceIdentifier())).thenReturn(Optional.of(strategy));
+        when(messageRepo.findIdByMessageId(message.getMessageId())).thenReturn(Optional.of(1L));
+        doThrow(missingFile(message)).when(strategy).send(message);
+
+        newSender().send(message);
+
+        verify(conversationService, never()).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
+        verify(messagePersister).delete(message.getMessageId());
+        verify(businessMessageFileRepository).deleteFilesByMessageId(1L);
+        verify(messageRepo).deleteMessageById(1L);
+    }
+
+    // Andre feil enn manglende filer skal nå fram til InternalQueue uendret, slik at meldingen forsøkes på nytt.
+    @Test
+    public void send_rethrowsOtherErrorsUnchanged() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DPI_DIGITAL_MESSAGE;
+        ConversationStrategy strategy = mock(ConversationStrategy.class);
+        NextMoveException failure = new NextMoveException(new IllegalStateException("Connection reset"));
+
+        when(conversationService.findConversation(message.getMessageId())).thenReturn(Optional.empty());
+        when(sbdService.isExpired(message.getSbd())).thenReturn(false);
+        when(strategyFactory.getStrategy(message.getServiceIdentifier())).thenReturn(Optional.of(strategy));
+        doThrow(failure).when(strategy).send(message);
+
+        NextMoveException e = assertThrows(NextMoveException.class, () -> newSender().send(message));
+
+        assertSame(failure, e);
+        verify(conversationService, never()).registerStatus(message.getMessageId(), ReceiptStatus.SENDT);
+        verifyNoInteractions(messagePersister);
+    }
+
+    // Slik feilen kommer fra en kanal: pakket inn i kanalens egne unntak, med den manglende filen innerst.
+    private static NextMoveException missingFile(NextMoveOutMessage message) {
+        return new NextMoveException(new IllegalStateException("Promise was rejected",
+                new MessageFileNotFoundException(message.getMessageId(), "file-1")));
     }
 
     private NextMoveSender newSender() {
