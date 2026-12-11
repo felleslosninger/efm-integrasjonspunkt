@@ -1,6 +1,5 @@
 package no.difi.meldingsutveksling.nextmove.message;
 
-import jakarta.persistence.PersistenceException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.api.MessagePersister;
@@ -56,10 +55,10 @@ public class DBMessagePersister implements MessagePersister {
     @Override
     @Transactional(readOnly = true) // readOnly will not actually be applied when joining existsing transaction
     public Resource read(String messageId, String filename) throws IOException {
-        // NOTE : When throwing PersistenceException (which is a RuntimeException) the active transaction
+        // NOTE : When throwing MessageFileNotFoundException (a PersistenceException, which is a RuntimeException) the active transaction
         // will be marked for rollback even if we later catch it explicitly.
         NextMoveMessageEntry entry = repo.findByMessageIdAndFilename(messageId, filename).findFirst()
-                .orElseThrow(() -> new PersistenceException("Entry for messageId=%s, filename=%s not found in database".formatted(messageId, filename)));
+                .orElseThrow(() -> new MessageFileNotFoundException(messageId, filename));
 
         // Stream the LOB to a local temp file while the transaction (and its JDBC connection) is still open,
         // then hand back a connection-independent FileSystemResource.
