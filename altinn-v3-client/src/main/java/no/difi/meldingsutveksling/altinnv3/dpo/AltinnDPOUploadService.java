@@ -9,7 +9,6 @@ import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.sbdh.SBDUtil;
 import no.difi.meldingsutveksling.domain.sbdh.Scope;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
-import no.difi.meldingsutveksling.logging.Audit;
 import no.difi.move.common.io.pipe.PromiseMaker;
 import no.digdir.altinn3.broker.model.FileTransferInitalizeExt;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -50,20 +49,16 @@ public class AltinnDPOUploadService {
 
         AltinnSystemUser systemUser = getAltinnSystemUserFromSenderOrgId(sbd.getSenderIdentifier().getIdentifier());
 
-        try {
-            promiseMaker.promise(reject -> {
-                InputStreamResource altinnZip = zipUtils.getAltinnZip(request, reject);
-                try {
-                    brokerApiClient.send(systemUser, fileTransferInitalizeExt, altinnZip.getInputStream().readAllBytes());
-                } catch (IOException e) {
-                    throw new BrokerApiException("Failed when trying to send DPO message with conversationId %s".formatted(sbd.getConversationId()), e);
-                }
-                return null;
-            }).await();
-        } catch (Exception e) {
-            auditError(request, e);
-            throw e;
-        }
+        // A failure is audit logged by the caller (DpoConversationStrategyImpl), which knows whether it is transient
+        promiseMaker.promise(reject -> {
+            InputStreamResource altinnZip = zipUtils.getAltinnZip(request, reject);
+            try {
+                brokerApiClient.send(systemUser, fileTransferInitalizeExt, altinnZip.getInputStream().readAllBytes());
+            } catch (IOException e) {
+                throw new BrokerApiException("Failed when trying to send DPO message with conversationId %s".formatted(sbd.getConversationId()), e);
+            }
+            return null;
+        }).await();
 
     }
 
@@ -120,10 +115,6 @@ public class AltinnDPOUploadService {
             return mcScope.get().getIdentifier();
         }
         return uuidGenerator.generate();
-    }
-
-    private void auditError(UploadRequest request, Exception e) {
-        Audit.error("Message failed to upload to altinn", request.getMarkers(), e);
     }
 
     private boolean isNullOrEmpty(String s) {

@@ -13,8 +13,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.springframework.http.HttpStatusCode;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -248,6 +250,7 @@ class BrokerApiClientIT {
 
         assertTrue(exception.getMessage().contains("Broker api error"), exception.getMessage());
         assertTrue(exception.getMessage().contains("File transfer not found"), exception.getMessage());
+        assertEquals(Optional.of(HttpStatusCode.valueOf(404)), exception.getStatusCode());
     }
 
     @Test
@@ -260,6 +263,7 @@ class BrokerApiClientIT {
 
         assertTrue(exception.getMessage().contains("500"), exception.getMessage());
         assertTrue(exception.getMessage().contains("No body returned"), exception.getMessage());
+        assertEquals(Optional.of(HttpStatusCode.valueOf(500)), exception.getStatusCode());
     }
 
     private FileTransferInitalizeExt initRequest() {
