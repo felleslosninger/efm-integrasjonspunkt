@@ -50,6 +50,19 @@ class ConversationMarkerTest {
                 .contains(Markers.append("sender", hashed), Markers.append("receiver", hashed));
     }
 
+    /**
+     * Both columns are nullable. A conversation without them must still be loggable, e.g. when it is deleted.
+     */
+    @Test
+    void markerFrom_withoutServiceIdentifierAndDirection_givesNullFields() {
+        Conversation conversation = conversation(ORGNR, ORGNR)
+                .setServiceIdentifier(null)
+                .setDirection(null);
+
+        assertThat(fields(ConversationMarker.markerFrom(conversation)))
+                .contains(Markers.append("service_identifier", null), Markers.append("direction", null));
+    }
+
     private static Conversation conversation(String sender, String receiver) {
         return new Conversation()
                 .setConversationId("37efbd4c-413d-4e2c-bbc5-257ef4a65a45")
