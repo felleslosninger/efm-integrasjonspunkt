@@ -92,7 +92,7 @@ class SvarInnNextMoveForwarderTest {
 
     @Test
     void toFeilmelding_ControlCharactersAreReplacedAndLongMessagesShortened() {
-        assertEquals("a b c d e", SvarInnNextMoveForwarder.toFeilmelding("a\nb\u0000c\u2028d\u0085e"));
+        assertEquals("a b c d e f g", SvarInnNextMoveForwarder.toFeilmelding("a\nb\u0000c\u2028d\u0085e\u009Bf\u009Dg"));
 
         String feilmelding = SvarInnNextMoveForwarder.toFeilmelding("x".repeat(1000));
 

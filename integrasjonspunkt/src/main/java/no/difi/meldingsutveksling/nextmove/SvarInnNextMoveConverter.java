@@ -60,9 +60,9 @@ public class SvarInnNextMoveConverter {
     private static final String UNKNOWN_KEY_ELEMENT_NAME = "ukjent";
 
     /**
-     * Control characters, and the Unicode line and paragraph separators that \p{Cntrl} does not cover.
+     * All Unicode control characters (\p{Cntrl} would only match the ASCII ones), and the line and paragraph separators.
      */
-    static final String LINE_BREAKING_CHARACTERS = "[\\p{Cntrl}\\u0085\\u2028\\u2029]";
+    static final String LINE_BREAKING_CHARACTERS = "[\\p{Cc}\\u2028\\u2029]";
 
     /**
      * @throws UnprocessableForsendelseException if a value the sender has given in the forsendelse is invalid, so it would
