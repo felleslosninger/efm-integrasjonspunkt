@@ -56,6 +56,7 @@ import org.springframework.web.reactive.function.client.WebClientRequestExceptio
 import reactor.netty.http.client.PrematureCloseException;
 import reactor.test.StepVerifier;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
@@ -398,6 +399,63 @@ class DpiClientIT {
             .verifyComplete();
 
         wireMock.verify(2, getRequestedFor(urlPathEqualTo("/dpi/messages/in")));
+    }
+
+    @Test
+    void testGetMessagesRetriesOnceWhenConnectionResetBeforeResponse() {
+        // E.g. corner 2, or a firewall or load balancer in front of it, reset a pooled keep-alive connection
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/in"))
+            .inScenario("connection reset")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER))
+            .willSetStateTo("connection reset"));
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/in"))
+            .inScenario("connection reset")
+            .whenScenarioStateIs("connection reset")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .withBody("[]")
+            ));
+
+        StepVerifier.create(dpiClient.getMessages(new GetMessagesInput()))
+            .verifyComplete();
+
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo("/dpi/messages/in")));
+    }
+
+    @Test
+    void testGetMessagesFailsWhenConnectionResetBeforeResponseTwice() {
+        wireMock.stubFor(get(urlPathEqualTo("/dpi/messages/in"))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        StepVerifier.create(dpiClient.getMessages(new GetMessagesInput()))
+            .expectErrorSatisfies(e -> assertThatIsConnectionReset(e))
+            .verify();
+
+        wireMock.verify(2, getRequestedFor(urlPathEqualTo("/dpi/messages/in")));
+    }
+
+    @Test
+    void testMarkAsReadIsNotRetriedWhenConnectionResetBeforeResponse() {
+        UUID uuid = UUID.randomUUID();
+        String path = "/dpi/messages/in/%s/read".formatted(uuid);
+
+        wireMock.stubFor(post(urlPathEqualTo(path))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        assertThatIsConnectionReset(catchThrowable(() -> dpiClient.markAsRead(uuid)));
+
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo(path)));
+    }
+
+    // SocketException("Connection reset") with the JDK (NIO) transport, e.g. on Windows, and
+    // Errors.NativeIoException("recvAddress(..) failed: Connection reset by peer") with native epoll on Linux
+    private static void assertThatIsConnectionReset(Throwable e) {
+        assertThat(e).isInstanceOf(WebClientRequestException.class);
+        assertThat(e.getCause())
+            .isInstanceOf(IOException.class)
+            .hasMessageContaining("Connection reset");
     }
 
     @Test

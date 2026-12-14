@@ -41,14 +41,16 @@ public class Corner2ClientImpl implements Corner2Client {
     // the message, e.g. "404006: No document status found for <messageId>". The colon keeps it from matching a UUID.
     private static final String NO_DOCUMENT_STATUS_FOUND = "404006:";
 
-    // A pooled connection may still be closed by corner 2 just as it is reused. Retry such GET requests once, on a new
-    // connection. Only when no response was received (WebClientRequestException), so nothing has been emitted or
-    // written yet and the retry cannot duplicate data. POST requests are not retried.
-    private static final RetrySpec RETRY_ONCE_ON_PREMATURE_CLOSE = Retry.max(1)
+    // A pooled connection may still be closed by corner 2, or something in between, just as it is reused: either
+    // gracefully ("Connection prematurely closed BEFORE response") or with a TCP reset ("Connection reset"). Retry such
+    // GET requests once, on a new connection. Only when no response was received (WebClientRequestException), so
+    // nothing has been emitted or written yet and the retry cannot duplicate data. POST requests are not retried.
+    private static final RetrySpec RETRY_ONCE_ON_CONNECTION_CLOSED = Retry.max(1)
             .filter(Corner2ClientImpl::isConnectionClosedBeforeResponse)
             .doBeforeRetry(signal -> {
                 WebClientRequestException e = (WebClientRequestException) signal.failure();
-                log.info("DPI connection closed before response to {} {}. Retrying once.", e.getMethod(), e.getUri());
+                log.info("DPI connection closed before response to {} {} ({}). Retrying once.",
+                        e.getMethod(), e.getUri(), String.valueOf(e.getCause()));
             })
             // Fail with the original exception rather than a RetryExhaustedException wrapping it
             .onRetryExhaustedThrow((retrySpec, signal) -> signal.failure());
@@ -87,7 +89,7 @@ public class Corner2ClientImpl implements Corner2Client {
                 .retrieve()
                 .onStatus(httpStatus -> httpStatus.isError() && httpStatus != HttpStatus.NOT_FOUND, this.dpiClientErrorHandler)
                 .bodyToFlux(MessageStatus.class)
-                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
+                .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED)
                 .onErrorResume(WebClientResponseException.NotFound.class, notFound -> {
                     String body = notFound.getResponseBodyAsString();
                     // Corner 2 has no status for the message (yet), e.g. right after it was sent. Any other 404, such
@@ -115,7 +117,7 @@ public class Corner2ClientImpl implements Corner2Client {
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, this.dpiClientErrorHandler)
                 .bodyToFlux(Message.class)
-                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
+                .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED)
                 .timeout(responseTimeout);
     }
 
@@ -128,7 +130,7 @@ public class Corner2ClientImpl implements Corner2Client {
                 .retrieve()
                 .onStatus(HttpStatusCode::isError, this.dpiClientErrorHandler)
                 .bodyToFlux(DataBuffer.class)
-                .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE);
+                .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED);
 
         try (OutputStream outputStream = cms.getOutputStream()) {
             DataBufferUtils.write(dataBuffer, outputStream)
@@ -157,8 +159,20 @@ public class Corner2ClientImpl implements Corner2Client {
                 .block();
     }
 
-    private static boolean isConnectionClosedBeforeResponse(Throwable t) {
-        return t instanceof WebClientRequestException && t.getCause() instanceof PrematureCloseException;
+    static boolean isConnectionClosedBeforeResponse(Throwable t) {
+        return t instanceof WebClientRequestException
+                && (t.getCause() instanceof PrematureCloseException || isConnectionReset(t.getCause()));
+    }
+
+    // The type of a reset depends on the transport: the JDK (NIO) throws SocketException("Connection reset"), while
+    // native epoll on Linux throws Errors.NativeIoException("recvAddress(..) failed: Connection reset by peer"), which
+    // is an IOException but not a SocketException. Hence the message, as in Reactor Netty's own
+    // AbortedException.isConnectionReset. Other failures, such as a refused connection, are not retried: no connection
+    // was closed, and corner 2 is most likely down.
+    private static boolean isConnectionReset(Throwable cause) {
+        return cause instanceof IOException
+                && cause.getMessage() != null
+                && (cause.getMessage().contains("Connection reset") || cause.getMessage().contains("Broken pipe"));
     }
 
 }
