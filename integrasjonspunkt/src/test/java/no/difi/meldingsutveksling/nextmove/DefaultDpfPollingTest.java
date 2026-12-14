@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import no.difi.meldingsutveksling.NextMoveConsts;
 import no.difi.meldingsutveksling.ks.svarinn.Forsendelse;
 import no.difi.meldingsutveksling.ks.svarinn.SvarInnService;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -8,11 +9,16 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.junit.jupiter.api.Test;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.MDC;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -50,5 +56,22 @@ public class DefaultDpfPollingTest {
             () -> inOrder.verify(svarInnNextMoveForwarder).accept(message3),
             () -> verifyNoMoreInteractions(svarInnNextMoveForwarder)
         );
+    }
+
+    @Test
+    public void poll_sets_correlation_id_while_processing_and_removes_it_afterwards() {
+        Forsendelse message1 = new Forsendelse().setId("message1");
+        Forsendelse message2 = new Forsendelse().setId("message2");
+        when(svarInnService.getForsendelser()).thenReturn(List.of(message1, message2));
+        List<String> correlationIds = new ArrayList<>();
+        doAnswer(invocation -> {
+            correlationIds.add(MDC.get(NextMoveConsts.CORRELATION_ID));
+            throw new RuntimeException("Test exception");
+        }).when(svarInnNextMoveForwarder).accept(any());
+
+        target.poll();
+
+        assertEquals(List.of("message1", "message2"), correlationIds);
+        assertNull(MDC.get(NextMoveConsts.CORRELATION_ID));
     }
 }

@@ -31,6 +31,7 @@ import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 import org.w3c.dom.DOMException;
 import org.w3c.dom.Element;
 
@@ -56,12 +57,29 @@ public class SvarInnNextMoveConverter {
     private final ArkivmeldingUtil arkivmeldingUtil;
     private final UUIDGenerator uuidGenerator;
 
+    private static final String UNKNOWN_KEY_ELEMENT_NAME = "ukjent";
+
+    /**
+     * All Unicode control characters (\p{Cntrl} would only match the ASCII ones), and the line and paragraph separators.
+     */
+    static final String LINE_BREAKING_CHARACTERS = "[\\p{Cc}\\u2028\\u2029]";
+
+    /**
+     * @throws UnprocessableForsendelseException if a value the sender has given in the forsendelse is invalid, so it would
+     * fail the same way every time it is received. Other failures are thrown as they are, so they are retried: also those
+     * caused by values Fiks adds to the forsendelse (like mottaker and downloadUrl), by configuration, or by a bug in this
+     * application, since reporting the forsendelse as failed to Fiks cannot be undone.
+     */
     @Transactional
     public SvarInnPackage convert(Forsendelse forsendelse, Reject reject) {
+        // Created before anything is downloaded, so an unprocessable forsendelse fails before any transient work starts
+        Document arkivmeldingFile = getArkivmeldingFile(forsendelse);
+        Iso6523 sender = hasText(forsendelse.getSvarSendesTil().getOrgnr())
+            ? toSenderIso6523(forsendelse.getSvarSendesTil().getOrgnr())
+            : Iso6523.of(ICD.NO_ORG, properties.getFiks().getInn().getFallbackSenderOrgNr());
+
         StandardBusinessDocument sbd = createSBD.createNextMoveSBD(
-            Iso6523.of(ICD.NO_ORG, hasText(forsendelse.getSvarSendesTil().getOrgnr()) ?
-                forsendelse.getSvarSendesTil().getOrgnr() :
-                properties.getFiks().getInn().getFallbackSenderOrgNr()),
+            sender,
             Iso6523.of(ICD.NO_ORG, forsendelse.getMottaker().getOrgnr()),
             forsendelse.getId(),
             forsendelse.getId(),
@@ -74,11 +92,22 @@ public class SvarInnNextMoveConverter {
 
         Resource asic = asicHandler.createCmsEncryptedAsice(
             NextMoveOutMessage.of(sbd, ServiceIdentifier.DPF),
-            getArkivmeldingFile(forsendelse),
+            arkivmeldingFile,
             svarInnService.getAttachments(forsendelse, reject),
             keystoreHelper.getX509Certificate(), reject);
 
         return new SvarInnPackage(sbd, asic);
+    }
+
+    private static Iso6523 toSenderIso6523(String orgnr) {
+        try {
+            return Iso6523.of(ICD.NO_ORG, orgnr.strip());
+        } catch (IllegalArgumentException e) {
+            // Without the value or the cause, since the sender may have put a fødselsnummer there
+            throw new UnprocessableForsendelseException(
+                "Invalid forsendelse: svarSendesTil.orgnr is not a valid organization number (%d characters)"
+                    .formatted(orgnr.length()));
+        }
     }
 
     private Document getArkivmeldingFile(Forsendelse forsendelse) {
@@ -120,8 +149,7 @@ public class SvarInnNextMoveConverter {
                     String key = data.get("key");
 
                     try {
-                        String tagName = key != null ? key.replaceAll("\\s", "_") : null;
-                        el = document.createElement(tagName);
+                        el = document.createElement(toElementName(document, key));
                     } catch (DOMException e) {
                         throw new NextMoveRuntimeException("Unable to build XML for virksomhetsspesifikkeMetadata, " +
                             "cant create key from ekstraMetadata value: " + key, e);
@@ -137,6 +165,57 @@ public class SvarInnNextMoveConverter {
         } catch (ParserConfigurationException e) {
             log.error("Error when creating instance of a DocumentBuilder", e);
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * ekstraMetadata keys come from the sender's system and become element names, so they must be valid XML names
+     * without a namespace prefix. Whitespace becomes "_" as before. Other characters that are not allowed in a name,
+     * ":" included, also become "_", and a name that cannot start with its first character gets a leading "_",
+     * e.g. "1_GBNR" becomes "_1_GBNR". A missing or blank key becomes "ukjent", so the value is kept.
+     */
+    private static String toElementName(org.w3c.dom.Document document, String key) {
+        String elementName;
+        if (key == null || key.isBlank()) {
+            elementName = UNKNOWN_KEY_ELEMENT_NAME;
+        } else {
+            StringBuilder name = new StringBuilder(key.length() + 1);
+            key.codePoints().forEach(c -> name.appendCodePoint(isNameChar(document, c) ? c : '_'));
+            if (!isNameStartChar(document, name.codePointAt(0))) {
+                name.insert(0, '_');
+            }
+            elementName = name.toString();
+        }
+
+        if (key == null || !elementName.equals(key.replaceAll("\\s", "_"))) {
+            // The key comes from the sender: control characters are replaced so it cannot add lines to the log
+            log.warn("ekstraMetadata key '{}' is not a valid XML element name, using '{}' in virksomhetsspesifikkeMetadata",
+                key == null ? null : key.replaceAll(LINE_BREAKING_CHARACTERS, "?"), elementName);
+        }
+        return elementName;
+    }
+
+    private static boolean isNameStartChar(org.w3c.dom.Document document, int c) {
+        if (c < 0x80) {
+            return c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        }
+        // The JDK DOM checks names against the XML 1.0 character tables, which are stricter than Character.isLetter
+        return isAcceptedByDom(document, Character.toString(c));
+    }
+
+    private static boolean isNameChar(org.w3c.dom.Document document, int c) {
+        if (c < 0x80) {
+            return isNameStartChar(document, c) || (c >= '0' && c <= '9') || c == '-' || c == '.';
+        }
+        return isAcceptedByDom(document, "_" + Character.toString(c));
+    }
+
+    private static boolean isAcceptedByDom(org.w3c.dom.Document document, String name) {
+        try {
+            document.createElement(name);
+            return true;
+        } catch (DOMException e) {
+            return false;
         }
     }
 
@@ -164,34 +243,34 @@ public class SvarInnNextMoveConverter {
         saksmappe.setSaksaar(BigInteger.valueOf(metadata.getSaksaar()));
         saksmappe.setSaksansvarlig(metadata.getSaksBehandler());
 
-        String currentYear = metadata.getJournalaar() != null
+        String currentYear = hasText(metadata.getJournalaar())
             ? metadata.getJournalaar()
             : Year.now().toString();
-        journalpost.setJournalaar(BigInteger.valueOf(Long.parseLong(currentYear)));
+        journalpost.setJournalaar(BigInteger.valueOf(parseLong("journalaar", currentYear)));
 
-        String journalsekvensnummer = metadata.getJournalsekvensnummer() != null
+        String journalsekvensnummer = hasText(metadata.getJournalsekvensnummer())
             ? metadata.getJournalsekvensnummer()
             : "0";
-        journalpost.setJournalsekvensnummer(BigInteger.valueOf(Long.parseLong(journalsekvensnummer)));
+        journalpost.setJournalsekvensnummer(BigInteger.valueOf(parseLong("journalsekvensnummer", journalsekvensnummer)));
 
-        String journalpostnummer = metadata.getJournalpostnummer() != null
+        String journalpostnummer = hasText(metadata.getJournalpostnummer())
             ? metadata.getJournalpostnummer()
             : "0";
-        journalpost.setJournalpostnummer(BigInteger.valueOf(Long.parseLong(journalpostnummer)));
+        journalpost.setJournalpostnummer(BigInteger.valueOf(parseLong("journalpostnummer", journalpostnummer)));
 
         journalpost.setJournalposttype(JournalposttypeMapper.getArkivmeldingType(metadata.getJournalposttype()));
         journalpost.setJournalstatus(JournalstatusMapper.getArkivmeldingType(metadata.getJournalstatus()));
 
         journalpost.setVirksomhetsspesifikkeMetadata(getVirksomhetsspesifikkeMetadata(metadata));
 
-        if (!isNullOrEmpty(metadata.getJournaldato())) {
-            journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(Long.parseLong(metadata.getJournaldato())));
+        if (hasText(metadata.getJournaldato())) {
+            journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(parseLong("journaldato", metadata.getJournaldato())));
         } else {
             journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(new GregorianCalendar(TimeZone.getDefault())));
         }
 
-        if (!isNullOrEmpty(metadata.getDokumentetsDato())) {
-            journalpost.setDokumentetsDato(DateTimeUtil.toXMLGregorianCalendar(Long.parseLong(metadata.getDokumentetsDato())));
+        if (hasText(metadata.getDokumentetsDato())) {
+            journalpost.setDokumentetsDato(DateTimeUtil.toXMLGregorianCalendar(parseLong("dokumentetsDato", metadata.getDokumentetsDato())));
         }
 
         if (!isNullOrEmpty(sst.getFnr())) {
@@ -219,7 +298,8 @@ public class SvarInnNextMoveConverter {
         arkivmelding.setSystem("Integrasjonspunkt");
         arkivmelding.setMeldingId(forsendelse.getId());
         arkivmelding.setTidspunkt(Optional.ofNullable(metadata.getDokumentetsDato())
-            .map(Long::parseLong)
+            .filter(StringUtils::hasText)
+            .map(dokumentetsDato -> parseLong("dokumentetsDato", dokumentetsDato))
             .map(DateTimeUtil::toXMLGregorianCalendar)
             .map(DateTimeUtil::atStartOfDay)
             .orElse(DateTimeUtil.toXMLGregorianCalendar(new GregorianCalendar(TimeZone.getDefault()))));
@@ -232,6 +312,15 @@ public class SvarInnNextMoveConverter {
             return forsendelse.getMetadataFraAvleverendeSystem().getTittel();
         }
         return forsendelse.getTittel();
+    }
+
+    private static long parseLong(String field, String value) {
+        try {
+            return Long.parseLong(value.strip());
+        } catch (NumberFormatException e) {
+            throw new UnprocessableForsendelseException(
+                "Invalid forsendelse: metadataFraAvleverendeSystem.%s is not a whole number: '%s'".formatted(field, value), e);
+        }
     }
 
 }
