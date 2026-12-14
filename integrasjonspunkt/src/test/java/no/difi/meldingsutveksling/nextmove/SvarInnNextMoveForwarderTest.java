@@ -14,12 +14,15 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.Resource;
 import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -74,6 +77,20 @@ class SvarInnNextMoveForwarderTest {
             "Invalid forsendelse: metadataFraAvleverendeSystem.journalaar is not a whole number: 'abc'");
         verify(svarInnService, never()).confirmMessage(any());
         verifyNoInteractions(nextMoveQueue);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void accept_UnprocessableForsendelse_RawValueCannotAddLinesToTheLog(CapturedOutput output) {
+        when(converter.convert(eq(forsendelse), any()))
+            .thenThrow(new UnprocessableForsendelseException(
+                "Invalid forsendelse: metadataFraAvleverendeSystem.journalaar is not a whole number: 'abc\nFORGED'",
+                new NumberFormatException("For input string: \"abc\nFORGED\"")));
+
+        target.accept(forsendelse);
+
+        assertTrue(output.getAll().contains("is not a whole number: 'abc FORGED'"), output.getAll());
+        assertFalse(output.getAll().contains("\nFORGED"), output.getAll());
     }
 
     @Test

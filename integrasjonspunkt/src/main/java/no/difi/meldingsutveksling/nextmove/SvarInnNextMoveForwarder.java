@@ -50,9 +50,11 @@ public class SvarInnNextMoveForwarder implements Consumer<Forsendelse> {
      */
     private void rejectForsendelse(Forsendelse forsendelse, UnprocessableForsendelseException e) {
         String feilmelding = toFeilmelding(e.getMessage());
-        // Logged before Fiks is told, so the cause is in the log also when telling Fiks fails
+        // Logged before Fiks is told, so the cause is in the log also when telling Fiks fails. Without the exception: its
+        // message and cause hold the raw value from the forsendelse, and the stack trace would add nothing, since the
+        // exception is only thrown where a value is checked
         log.error("Forsendelse with id={} cannot be received and is reported to Fiks as failed: {}",
-            forsendelse.getId(), feilmelding, e);
+            forsendelse.getId(), feilmelding);
         svarInnService.setPermanentErrorStateForMessage(forsendelse, feilmelding);
     }
 
