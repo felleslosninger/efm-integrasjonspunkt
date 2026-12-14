@@ -24,6 +24,7 @@ import reactor.netty.http.client.PrematureCloseException;
 import reactor.util.retry.Retry;
 import reactor.util.retry.RetrySpec;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -35,14 +36,17 @@ import static no.difi.meldingsutveksling.dph.client.internal.CreateMultipart.APP
 @RequiredArgsConstructor
 public class DphClientImpl implements DphClient {
 
-    // A pooled connection may still be closed by the NHN adapter just as it is reused. Retry such GET requests once, on
-    // a new connection. Only when no response was received (WebClientRequestException), so the retry cannot duplicate
-    // data. POST requests are not retried, since the adapter may already have processed the request.
-    private static final RetrySpec RETRY_ONCE_ON_PREMATURE_CLOSE = Retry.max(1)
+    // A pooled connection may still be closed by the NHN adapter, or something in between, just as it is reused: either
+    // gracefully ("Connection prematurely closed BEFORE response") or with a TCP reset ("Connection reset"). Retry such
+    // GET requests once, on a new connection. Only when no response was received (WebClientRequestException), so the
+    // retry cannot duplicate data. POST requests are not retried, since the adapter may already have processed the
+    // request. (The retrySpec below only retries 5xx responses, so it does not retry these failures.)
+    private static final RetrySpec RETRY_ONCE_ON_CONNECTION_CLOSED = Retry.max(1)
         .filter(DphClientImpl::isConnectionClosedBeforeResponse)
         .doBeforeRetry(signal -> {
             WebClientRequestException e = (WebClientRequestException) signal.failure();
-            log.info("DPH connection closed before response to {} {}. Retrying once.", e.getMethod(), e.getUri());
+            log.info("DPH connection closed before response to {} {} ({}). Retrying once.",
+                e.getMethod(), e.getUri(), String.valueOf(e.getCause()));
         })
         // Fail with the original exception rather than a RetryExhaustedException wrapping it
         .onRetryExhaustedThrow((retrySpec, signal) -> signal.failure());
@@ -69,7 +73,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, ListSerializer(MessageStatus.Companion.serializer())))
-            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
+            .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED)
             .retryWhen(retrySpec)
             .block();
     }
@@ -102,7 +106,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, ListSerializer(Notification.Companion.serializer())))
-            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
+            .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED)
             .retryWhen(retrySpec)
             .block();
     }
@@ -133,7 +137,7 @@ public class DphClientImpl implements DphClient {
             .onStatus(HttpStatusCode::isError, errorHandler)
             .bodyToMono(String.class)
             .map(json -> KxJson.decode(json, IncomingMessage.Companion.serializer()))
-            .retryWhen(RETRY_ONCE_ON_PREMATURE_CLOSE)
+            .retryWhen(RETRY_ONCE_ON_CONNECTION_CLOSED)
             .retryWhen(retrySpec)
             .block();
     }
@@ -180,7 +184,20 @@ public class DphClientImpl implements DphClient {
         return createMaskinportenToken.createMaskinportenToken(onBehalfOf);
     }
 
-    private static boolean isConnectionClosedBeforeResponse(Throwable t) {
-        return t instanceof WebClientRequestException && t.getCause() instanceof PrematureCloseException;
+    static boolean isConnectionClosedBeforeResponse(Throwable t) {
+        return t instanceof WebClientRequestException
+            && (t.getCause() instanceof PrematureCloseException || isConnectionReset(t.getCause()));
+    }
+
+    // The type of a reset depends on the transport: the JDK (NIO) throws SocketException("Connection reset"), while
+    // native epoll on Linux throws
+    // Errors.NativeIoException("recvAddress(..) failed with error(-104): Connection reset by peer"), which is an
+    // IOException but not a SocketException. Hence the message, as in Reactor Netty's own
+    // AbortedException.isConnectionReset. Other failures, such as a refused connection, are not retried: no connection
+    // was closed, and the NHN adapter is most likely down.
+    private static boolean isConnectionReset(Throwable cause) {
+        return cause instanceof IOException
+            && cause.getMessage() != null
+            && (cause.getMessage().contains("Connection reset") || cause.getMessage().contains("Broken pipe"));
     }
 }
