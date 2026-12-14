@@ -113,4 +113,11 @@ public class SvarInnService {
     public void confirmMessage(Forsendelse forsendelse) {
         svarInnClient.confirmMessage(forsendelse);
     }
+
+    /**
+     * Tells Fiks that receiving the forsendelse failed permanently, so it is not delivered again. Cannot be undone.
+     */
+    public void setPermanentErrorStateForMessage(Forsendelse forsendelse, String feilmelding) {
+        svarInnClient.setErrorStateForMessage(forsendelse, feilmelding);
+    }
 }

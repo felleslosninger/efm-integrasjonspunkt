@@ -17,6 +17,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mock.http.client.MockClientHttpRequest;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.test.web.client.ResponseActions;
 import org.springframework.test.web.client.UnorderedRequestExpectationManager;
@@ -33,6 +34,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
@@ -42,6 +44,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.ExpectedCount.manyTimes;
+import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -118,6 +121,24 @@ public class MockServerRestSteps {
 
         this.responseCreator = withStatus(HttpStatus.valueOf(statusCode));
         responseActions.andRespond(responseCreator);
+    }
+
+    /**
+     * Expects exactly one request, and gives its body to the consumer so a later step can check it.
+     */
+    void expectOneRequest(String method, String url, int statusCode, Consumer<String> requestBody) {
+        getServer(url)
+                .expect(once(), requestTo(url))
+                .andExpect(method(HttpMethod.valueOf(method)))
+                .andExpect(request -> requestBody.accept(((MockClientHttpRequest) request).getBodyAsString()))
+                .andRespond(withStatus(HttpStatus.valueOf(statusCode)));
+    }
+
+    /**
+     * Fails if an expected request to the server for the url was not made, or if the server got a request it did not expect.
+     */
+    void verifyRequests(String url) {
+        getServer(url).verify();
     }
 
     @And("^the header \"([^\"]*)\"=\"([^\"]*)\"$")

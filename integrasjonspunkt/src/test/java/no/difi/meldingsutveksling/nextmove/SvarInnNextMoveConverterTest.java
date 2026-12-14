@@ -22,6 +22,8 @@ import org.jetbrains.annotations.NotNull;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
@@ -30,13 +32,17 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.springframework.core.io.Resource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 
 import jakarta.xml.bind.JAXBException;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -240,20 +246,163 @@ class SvarInnNextMoveConverterTest {
     }
 
     @Test
-    void convert_EkstraMetadataMissingKey_ShouldThrow() {
+    void convert_EkstraMetadataMissingKey_UsesUnknownElementName() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setEkstraMetadata(List.of(
-            Map.of("key_not_called_key", "va2", "value", "some value")
+            Map.of("key_not_called_key", "va2", "value", "some value"),
+            Map.of("key", " ", "value", "blank key")
         ));
-        var ex = assertThrows(NextMoveRuntimeException.class, () -> target.convert(svarInnPackage, reject));
-        assertEquals("Unable to build XML for virksomhetsspesifikkeMetadata, cant create key from ekstraMetadata value: null", ex.getMessage());
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals(List.of("ukjent=some value", "ukjent=blank key"), captureVirksomhetsspesifikkeMetadata());
     }
 
     @Test
-    void convert_EkstraMetadataInvalidXmlKey_ShouldThrow() {
+    void convert_EkstraMetadataInvalidXmlKey_IsMadeValid() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setEkstraMetadata(List.of(
-            Map.of("key", "@va", "value", "some value")
+            Map.of("key", "1_GBNR", "value", "1/2"),
+            Map.of("key", "@va", "value", "at"),
+            Map.of("key", "gnr:bnr", "value", "kolon"),
+            Map.of("key", "-.a", "value", "start"),
+            Map.of("key", "Key med mellomrom", "value", "mellomrom"),
+            Map.of("key", "Gårdsnummer_ŋ-1.2", "value", "gyldig")
         ));
-        var ex = assertThrows(NextMoveRuntimeException.class, () -> target.convert(svarInnPackage, reject));
-        assertEquals("Unable to build XML for virksomhetsspesifikkeMetadata, cant create key from ekstraMetadata value: @va", ex.getMessage());
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals(List.of(
+            "_1_GBNR=1/2",
+            "_va=at",
+            "gnr_bnr=kolon",
+            "_-.a=start",
+            "Key_med_mellomrom=mellomrom",
+            "Gårdsnummer_ŋ-1.2=gyldig"
+        ), captureVirksomhetsspesifikkeMetadata());
+    }
+
+    @Test
+    void convert_EkstraMetadataKeyWithLetterNotAllowedInXmlNames_IsMadeValid() throws JAXBException {
+        // Java regards µ and ª as letters, but they are not allowed in XML 1.0 names
+        svarInnPackage.getMetadataFraAvleverendeSystem().setEkstraMetadata(List.of(
+            Map.of("key", "µg", "value", "mikro"),
+            Map.of("key", "nrª", "value", "ordinal")
+        ));
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals(List.of("_g=mikro", "nr_=ordinal"), captureVirksomhetsspesifikkeMetadata());
+    }
+
+    @Test
+    void convert_JournalsekvensnummerIsNotANumber_ThrowsUnprocessableBeforeDownloading() {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournalsekvensnummer("abc");
+
+        var ex = assertThrows(UnprocessableForsendelseException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertEquals("Invalid forsendelse: " +
+            "metadataFraAvleverendeSystem.journalsekvensnummer is not a whole number: 'abc'", ex.getMessage());
+        verify(svarInnServiceMock, never()).getAttachments(any(), any());
+        verifyNoInteractions(asicHandlerMock);
+    }
+
+    @Test
+    void convert_ArkivmeldingCannotBeMarshalled_IsNotUnprocessableSoItIsRetried() throws JAXBException {
+        // Could be caused by this application, not the forsendelse, so it must not be reported to Fiks as failed
+        when(arkivmeldingUtilMock.marshalArkivmelding(any(Arkivmelding.class))).thenThrow(new JAXBException("test"));
+
+        assertThrows(NextMoveRuntimeException.class, () -> target.convert(svarInnPackage, reject));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"journalaar", "journalpostnummer", "journaldato", "dokumentetsDato"})
+    void convert_NumberFieldIsNotANumber_ThrowsUnprocessable(String field) {
+        Forsendelse.MetadataFraAvleverendeSystem metadata = svarInnPackage.getMetadataFraAvleverendeSystem();
+        switch (field) {
+            case "journalaar" -> metadata.setJournalaar("2O24");
+            case "journalpostnummer" -> metadata.setJournalpostnummer("2O24");
+            case "journaldato" -> metadata.setJournaldato("2O24");
+            case "dokumentetsDato" -> metadata.setDokumentetsDato("2O24");
+            default -> throw new IllegalArgumentException(field);
+        }
+
+        var ex = assertThrows(UnprocessableForsendelseException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertEquals("Invalid forsendelse: metadataFraAvleverendeSystem.%s is not a whole number: '2O24'".formatted(field),
+            ex.getMessage());
+    }
+
+    @Test
+    void convert_InvalidSvarSendesTilOrgnr_ThrowsUnprocessableWithoutTheValue() {
+        svarInnPackage.getSvarSendesTil().setOrgnr("16079415093");
+
+        var ex = assertThrows(UnprocessableForsendelseException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertEquals("Invalid forsendelse: svarSendesTil.orgnr is not a valid organization number (11 characters)",
+            ex.getMessage());
+        verify(svarInnServiceMock, never()).getAttachments(any(), any());
+    }
+
+    @Test
+    void convert_SvarSendesTilOrgnrWithSurroundingWhitespace_ShouldPass() {
+        svarInnPackage.getSvarSendesTil().setOrgnr(" 910568639 ");
+        assertDoesNotThrow(() -> target.convert(svarInnPackage, reject));
+    }
+
+    @Test
+    void convert_InvalidMottakerOrgnr_IsNotUnprocessableSoItIsRetried() {
+        // mottaker is added by Fiks, so a forsendelse must not be reported as failed because of it
+        svarInnPackage.getMottaker().setOrgnr("123");
+
+        var ex = assertThrows(RuntimeException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertFalse(ex instanceof UnprocessableForsendelseException);
+    }
+
+    @Test
+    void convert_MissingMetadataFraAvleverendeSystem_IsNotUnprocessableSoItIsRetried() {
+        svarInnPackage.setMetadataFraAvleverendeSystem(null);
+
+        var ex = assertThrows(RuntimeException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertFalse(ex instanceof UnprocessableForsendelseException);
+    }
+
+    @Test
+    void convert_InvalidFallbackSenderOrgnr_IsNotUnprocessableSoItIsRetried() {
+        // The fallback comes from configuration, so a forsendelse must not be reported to Fiks as failed because of it
+        svarInnPackage.getSvarSendesTil().setOrgnr(null);
+        when(propertiesMock.getFiks().getInn().getFallbackSenderOrgNr()).thenReturn("123");
+
+        assertThrows(IllegalArgumentException.class, () -> target.convert(svarInnPackage, reject));
+    }
+
+    @Test
+    void convert_EmptyJournalnumbersAndDates_ShouldPass() {
+        Forsendelse.MetadataFraAvleverendeSystem metadata = svarInnPackage.getMetadataFraAvleverendeSystem();
+        metadata.setJournalaar("");
+        metadata.setJournalsekvensnummer(" ");
+        metadata.setJournalpostnummer("");
+        metadata.setJournaldato(" ");
+        metadata.setDokumentetsDato("");
+
+        assertDoesNotThrow(() -> target.convert(svarInnPackage, reject));
+    }
+
+    @Test
+    void convert_NumbersWithSurroundingWhitespace_ShouldPass() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournalsekvensnummer(" 25 ");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals(25, captureJournalpost().getJournalsekvensnummer().intValue());
+    }
+
+    private List<String> captureVirksomhetsspesifikkeMetadata() throws JAXBException {
+        Element metadata = (Element) captureJournalpost().getVirksomhetsspesifikkeMetadata();
+        List<String> elements = new ArrayList<>();
+        for (Node child = metadata.getFirstChild(); child != null; child = child.getNextSibling()) {
+            elements.add(child.getNodeName() + "=" + child.getTextContent());
+        }
+        return elements;
     }
 }

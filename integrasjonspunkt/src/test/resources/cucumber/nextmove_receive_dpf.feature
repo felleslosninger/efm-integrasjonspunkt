@@ -48,6 +48,10 @@ Feature: Receiving a Next Move DPF message
                   {
                       "key": "Key med mellomrom",
                       "value": "some value"
+                  },
+                  {
+                      "key": "1_GBNR",
+                      "value": "1/2"
                   }
               ]
           },
@@ -182,6 +186,7 @@ Feature: Receiving a Next Move DPF message
                 <virksomhetsspesifikkeMetadata>
                     <eiendom xmlns="">200501</eiendom>
                     <Key_med_mellomrom xmlns="">some value</Key_med_mellomrom>
+                    <_1_GBNR xmlns="">1/2</_1_GBNR>
                 </virksomhetsspesifikkeMetadata>
                 <journalaar>2016</journalaar>
                 <journalsekvensnummer>25</journalsekvensnummer>
