@@ -19,6 +19,7 @@ import org.springframework.web.reactive.function.client.WebClientRequestExceptio
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.netty.http.client.PrematureCloseException;
 
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.List;
 
@@ -31,6 +32,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 
@@ -230,15 +232,114 @@ class DphClientRetryIT {
         wireMockExtension.verify(1, postRequestedFor(urlEqualTo(url)));
     }
 
+    @Test
+    void getStatusRetriesOnceWhenConnectionResetBeforeResponse() {
+        String url = "/messages/out/test-id/statuses";
+        // E.g. the NHN adapter, or a firewall or load balancer in front of it, reset a pooled keep-alive connection
+        stubGetFaultOnceThen(url, Fault.CONNECTION_RESET_BY_PEER, aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/json")
+            .withBody("[]"));
+
+        assertThat(dphClient.getStatus(onBehalfOf, "test-id")).isEmpty();
+
+        wireMockExtension.verify(2, getRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void getUnreadNotificationsRetriesOnceWhenConnectionResetBeforeResponse() {
+        String url = "/notifications/unread?herId=1111";
+        stubGetFaultOnceThen(url, Fault.CONNECTION_RESET_BY_PEER, aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/json")
+            .withBody("[]"));
+
+        assertThat(dphClient.getUnreadNotifications(onBehalfOf, 1111, null)).isEmpty();
+
+        wireMockExtension.verify(2, getRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void getMessageRetriesOnceWhenConnectionResetBeforeResponse() {
+        String url = "/messages/in/m-1?receiverHerId=1111";
+        stubGetFaultOnceThen(url, Fault.CONNECTION_RESET_BY_PEER, aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/json")
+            .withBody("""
+                {"id": "m-1", "receiverHerId": 1111, "senderHerId": 2222, "businessDocumentId": "bd-1",
+                 "businessDocumentDate": "2026-11-23T10:00:00+01:00", "isAppRec": false}"""));
+
+        assertThat(dphClient.getMessage(onBehalfOf, 1111, "m-1")).isEqualTo(new IncomingMessage("m-1", 1111, 2222, "bd-1",
+            OffsetDateTime.parse("2026-11-23T10:00:00+01:00"), false));
+
+        wireMockExtension.verify(2, getRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void getMessageFailsWhenConnectionResetBeforeResponseTwice() {
+        String url = "/messages/in/m-1?receiverHerId=1111";
+        wireMockExtension.stubFor(get(urlEqualTo(url))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        assertThatIsConnectionReset(catchThrowable(() -> dphClient.getMessage(onBehalfOf, 1111, "m-1")));
+
+        wireMockExtension.verify(2, getRequestedFor(urlEqualTo(url)));
+    }
+
+    @Test
+    void deleteNotificationsIsNotRetriedWhenConnectionResetBeforeResponse() {
+        wireMockExtension.stubFor(post(urlEqualTo("/notifications/delete"))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        assertThatIsConnectionReset(catchThrowable(() -> dphClient.deleteNotifications(onBehalfOf, List.of("n-1"))));
+
+        wireMockExtension.verify(1, postRequestedFor(urlEqualTo("/notifications/delete")));
+    }
+
+    @Test
+    void receiveBusinessDocumentIsNotRetriedWhenConnectionResetBeforeResponse() {
+        wireMockExtension.stubFor(post(urlEqualTo("/messages/in"))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        assertThatIsConnectionReset(catchThrowable(() -> dphClient.receiveBusinessDocument(onBehalfOf, "jwe-token")));
+
+        wireMockExtension.verify(1, postRequestedFor(urlEqualTo("/messages/in")));
+    }
+
+    @Test
+    void markAsDownloadedIsNotRetriedWhenConnectionResetBeforeResponse() {
+        String url = "/messages/in/m-1/downloaded?receiverHerId=1111";
+        wireMockExtension.stubFor(post(urlEqualTo(url))
+            .willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        assertThatIsConnectionReset(catchThrowable(() -> dphClient.markAsDownloaded(onBehalfOf, 1111, "m-1")));
+
+        wireMockExtension.verify(1, postRequestedFor(urlEqualTo(url)));
+    }
+
+    // SocketException("Connection reset") with the JDK (NIO) transport, e.g. on Windows, and
+    // Errors.NativeIoException("recvAddress(..) failed with error(-104): Connection reset by peer") with native epoll
+    // on Linux
+    private static void assertThatIsConnectionReset(Throwable e) {
+        assertThat(e).isInstanceOf(WebClientRequestException.class);
+        assertThat(e.getCause())
+            .isInstanceOf(IOException.class)
+            .hasMessageContaining("Connection reset");
+    }
+
     private void stubGetConnectionClosedOnceThen(String url, ResponseDefinitionBuilder response) {
+        stubGetFaultOnceThen(url, Fault.EMPTY_RESPONSE, response);
+    }
+
+    private void stubGetFaultOnceThen(String url, Fault fault, ResponseDefinitionBuilder response) {
         wireMockExtension.stubFor(get(urlEqualTo(url))
-            .inScenario("premature close")
+            .inScenario("fault once")
             .whenScenarioStateIs(Scenario.STARTED)
-            .willReturn(aResponse().withFault(Fault.EMPTY_RESPONSE))
-            .willSetStateTo("connection closed"));
+            .willReturn(aResponse().withFault(fault))
+            .willSetStateTo("fault returned"));
         wireMockExtension.stubFor(get(urlEqualTo(url))
-            .inScenario("premature close")
-            .whenScenarioStateIs("connection closed")
+            .inScenario("fault once")
+            .whenScenarioStateIs("fault returned")
             .willReturn(response));
     }
 }
