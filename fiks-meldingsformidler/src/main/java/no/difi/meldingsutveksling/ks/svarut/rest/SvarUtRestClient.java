@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ks.svarut.ForsendelseStatus;
+import no.difi.meldingsutveksling.ks.svarut.MissingSvarUtAccountException;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtClient;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
 import no.difi.meldingsutveksling.nextmove.BusinessMessageFile;
@@ -64,7 +65,13 @@ public class SvarUtRestClient implements SvarUtClient {
 
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
-        return clientContext.withSenderOrg(message.getSenderIdentifier(), account -> send(account.kontoId(), message, cert, reject));
+        try {
+            return clientContext.withSenderOrg(message.getSenderIdentifier(), account -> send(account.kontoId(), message, cert, reject));
+        } catch (MissingSvarUtAccountException e) {
+            // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal få status FEIL
+            // med en gang i stedet for å bli forsøkt sendt på nytt i opptil difi.move.queue.maximum-retry-hours.
+            throw new QueueInterruptException(e.getMessage());
+        }
     }
 
     private String send(UUID kontoId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {

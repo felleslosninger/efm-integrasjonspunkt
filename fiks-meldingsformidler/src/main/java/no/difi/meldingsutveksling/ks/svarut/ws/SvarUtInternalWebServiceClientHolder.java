@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.ws.client.core.WebServiceTemplate;
 
 import java.util.Map;
+import java.util.Optional;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -17,6 +18,10 @@ class SvarUtInternalWebServiceClientHolder implements SvarUtWebServiceTemplateSu
             throw new IllegalArgumentException("No SvarUt client configured for orgnr: " + orgnr);
         }
         return clients.get(orgnr);
+    }
+
+    public Optional<SvarUtInternalWebServiceClient> findClient(String orgnr) {
+        return Optional.ofNullable(clients.get(orgnr));
     }
 
     @Override

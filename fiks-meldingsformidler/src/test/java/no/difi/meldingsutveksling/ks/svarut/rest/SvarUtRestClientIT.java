@@ -539,10 +539,19 @@ class SvarUtRestClientIT {
     }
 
     @Test
-    void sendMessage_senderWithoutPaaVegneAv_failsWithoutCallingSvarUt() {
-        assertThatExceptionOfType(SvarUtServiceException.class)
+    void sendMessage_senderWithoutPaaVegneAv_interruptsQueueWithoutCallingSvarUt() {
+        // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal få status FEIL med en gang
+        assertThatExceptionOfType(QueueInterruptException.class)
             .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message("974760673"), mock(X509Certificate.class), mock(Reject.class)))
-            .withMessageContaining("974760673")
+            .withMessage("No SvarUt account for sender 974760673: add it under difi.move.fiks.ut.rest.paa-vegne-av");
+        assertThat(wireMock.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    void getForsendelseStatuser_senderWithoutPaaVegneAv_failsWithSvarUtServiceException() {
+        // Statuspollingen (DpfStatusStrategy) hopper over avsendere uten oppsett når den får SvarUtServiceException
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.getForsendelseStatuser("974760673", Set.of(UUID.randomUUID().toString())))
             .withMessageContaining("difi.move.fiks.ut.rest.paa-vegne-av");
         assertThat(wireMock.getAllServeEvents()).isEmpty();
     }

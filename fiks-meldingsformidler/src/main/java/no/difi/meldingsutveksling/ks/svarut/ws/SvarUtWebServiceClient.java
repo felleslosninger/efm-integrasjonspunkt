@@ -1,6 +1,7 @@
 package no.difi.meldingsutveksling.ks.svarut.ws;
 
 import lombok.RequiredArgsConstructor;
+import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ks.svarut.ForsendelseStatus;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtClient;
 import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
@@ -22,9 +23,15 @@ class SvarUtWebServiceClient implements SvarUtClient {
 
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
+        // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal få status FEIL med en
+        // gang i stedet for å bli forsøkt sendt på nytt i opptil difi.move.queue.maximum-retry-hours.
+        SvarUtInternalWebServiceClient client = svarUtClientHolder.findClient(message.getSenderIdentifier())
+            .orElseThrow(() -> new QueueInterruptException(
+                "No SvarUt account for sender %s: add it under difi.move.fiks.ut.paa-vegne-av (difi.move.fiks.ut.username and password for the own organization)"
+                    .formatted(message.getSenderIdentifier())));
         try {
             SendForsendelseMedId forsendelse = fiksMapper.mapFrom(forsendelsesId, message, cert, reject);
-            return svarUtClientHolder.getClient(message.getSenderIdentifier()).sendMessage(forsendelse);
+            return client.sendMessage(forsendelse);
         } catch (NextMoveException e) {
             throw new SvarUtServiceException("Couldn't create Forsendelse", e);
         }
