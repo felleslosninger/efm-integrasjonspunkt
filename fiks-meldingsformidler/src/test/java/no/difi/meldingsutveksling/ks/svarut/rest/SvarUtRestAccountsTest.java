@@ -1,7 +1,7 @@
 package no.difi.meldingsutveksling.ks.svarut.rest;
 
 import no.difi.meldingsutveksling.config.FiksConfig;
-import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
+import no.difi.meldingsutveksling.ks.svarut.MissingSvarUtAccountException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -64,7 +64,7 @@ class SvarUtRestAccountsTest {
     void senderWithoutPaaVegneAv_isRejected() {
         SvarUtRestAccounts accounts = new SvarUtRestAccounts(OWN_ORGNR, rest);
 
-        assertThatExceptionOfType(SvarUtServiceException.class)
+        assertThatExceptionOfType(MissingSvarUtAccountException.class)
             .isThrownBy(() -> accounts.forSender(ON_BEHALF_OF))
             .withMessageContaining(ON_BEHALF_OF)
             .withMessageContaining("difi.move.fiks.ut.rest.paa-vegne-av");
