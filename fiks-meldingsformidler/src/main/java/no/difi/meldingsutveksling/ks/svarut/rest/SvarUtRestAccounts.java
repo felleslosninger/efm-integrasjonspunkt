@@ -1,7 +1,7 @@
 package no.difi.meldingsutveksling.ks.svarut.rest;
 
 import no.difi.meldingsutveksling.config.FiksConfig;
-import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
+import no.difi.meldingsutveksling.ks.svarut.MissingSvarUtAccountException;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -59,7 +59,7 @@ class SvarUtRestAccounts {
         }
         SvarUtRestAccount account = paaVegneAv.get(senderOrgnr);
         if (account == null) {
-            throw new SvarUtServiceException(
+            throw new MissingSvarUtAccountException(
                 "No SvarUt account for sender %s: add it under difi.move.fiks.ut.rest.paa-vegne-av".formatted(senderOrgnr));
         }
         return account;
