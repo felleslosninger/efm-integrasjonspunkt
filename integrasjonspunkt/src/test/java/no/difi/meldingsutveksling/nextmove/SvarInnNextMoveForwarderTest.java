@@ -1,5 +1,9 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.api.NextMoveQueue;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
@@ -13,16 +17,18 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.test.system.CapturedOutput;
-import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.io.Resource;
 import org.springframework.core.task.SyncTaskExecutor;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,18 +85,37 @@ class SvarInnNextMoveForwarderTest {
         verifyNoInteractions(nextMoveQueue);
     }
 
+    /**
+     * Reads the log event from Logback rather than capturing System.out: System.out is shared by the whole JVM, and test
+     * classes run concurrently, so another test restoring it could make this test miss the line.
+     */
     @Test
-    @ExtendWith(OutputCaptureExtension.class)
-    void accept_UnprocessableForsendelse_RawValueCannotAddLinesToTheLog(CapturedOutput output) {
+    void accept_UnprocessableForsendelse_RawValueCannotAddLinesToTheLog() {
         when(converter.convert(eq(forsendelse), any()))
             .thenThrow(new UnprocessableForsendelseException(
                 "Invalid forsendelse: metadataFraAvleverendeSystem.journalaar is not a whole number: 'abc\nFORGED'",
                 new NumberFormatException("For input string: \"abc\nFORGED\"")));
+        Logger logger = (Logger) LoggerFactory.getLogger(SvarInnNextMoveForwarder.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            target.accept(forsendelse);
+        } finally {
+            logger.detachAppender(appender);
+        }
 
-        target.accept(forsendelse);
-
-        assertTrue(output.getAll().contains("is not a whole number: 'abc FORGED'"), output.getAll());
-        assertFalse(output.getAll().contains("\nFORGED"), output.getAll());
+        String thread = Thread.currentThread().getName();
+        List<ILoggingEvent> events = appender.list.stream()
+            .filter(event -> thread.equals(event.getThreadName()))
+            .toList();
+        assertEquals(1, events.size(), events::toString);
+        ILoggingEvent event = events.getFirst();
+        assertEquals(Level.ERROR, event.getLevel());
+        assertTrue(event.getFormattedMessage().contains("is not a whole number: 'abc FORGED'"), event.getFormattedMessage());
+        assertFalse(event.getFormattedMessage().contains("\n"), event.getFormattedMessage());
+        // A logged exception would put the raw value in the log through its message and cause
+        assertNull(event.getThrowableProxy());
     }
 
     @Test
