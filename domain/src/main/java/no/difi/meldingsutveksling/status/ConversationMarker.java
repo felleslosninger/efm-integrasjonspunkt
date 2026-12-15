@@ -7,6 +7,8 @@ import no.difi.meldingsutveksling.logging.MarkerFactory;
 import no.difi.meldingsutveksling.logging.NextMoveMessageMarkers;
 import no.difi.meldingsutveksling.nextmove.ConversationDirection;
 
+import java.util.Objects;
+
 /**
  * Creates markers for Conversations.
  */
@@ -49,7 +51,7 @@ public class ConversationMarker {
     }
 
     private static LogstashMarker serviceIdentifierMarker(ServiceIdentifier serviceIdentifier) {
-        return Markers.append(SERVICE_IDENTIFIER, serviceIdentifier.toString());
+        return Markers.append(SERVICE_IDENTIFIER, Objects.toString(serviceIdentifier, null));
     }
 
     private static LogstashMarker processIdentifierMarker(String processIdentifier) {
@@ -70,6 +72,6 @@ public class ConversationMarker {
     }
 
     private static LogstashMarker directionMarker(ConversationDirection direction) {
-        return Markers.append(DIRECTION, direction.toString());
+        return Markers.append(DIRECTION, Objects.toString(direction, null));
     }
 }
