@@ -6,14 +6,14 @@
 integrasjonspunkt:
   environments:
     dev:
-      latest: v4.4.1
-      earlybird: v4.4.1
+      latest: v4.4.2
+      earlybird: v4.4.2
     itest:
-      latest: v4.4.1
-      earlybird: v4.4.1
+      latest: v4.4.2
+      earlybird: v4.4.2
     staging:
-      latest: v4.4.1
-      earlybird: v4.4.1
+      latest: v4.4.2
+      earlybird: v4.4.2
     production:
-      latest: v4.4.1
-      earlybird: v4.4.1
+      latest: v4.4.2
+      earlybird: v4.4.2
