@@ -3,8 +3,6 @@ package no.difi.meldingsutveksling.nextmove;
 import jakarta.jms.Message;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
 import org.springframework.jms.core.JmsTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -14,6 +12,7 @@ import java.util.Enumeration;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static no.difi.meldingsutveksling.nextmove.InternalQueue.QUEUED_BY_PROPERTY;
 
@@ -45,11 +44,13 @@ public class QueuedByOtherOrgNumberMonitor {
     static final int MAX_COUNTED = 1000;
 
     private static final long CHECK_INTERVAL_MS = 15 * 60 * 1000L;
+    private static final long FIRST_CHECK_DELAY_MS = 30 * 1000L;
 
     private final JmsTemplate jmsTemplate;
     private final String nextmoveQueue;
     private final String dlq;
     private final String orgNumber;
+    private final AtomicBoolean firstCheck = new AtomicBoolean(true);
 
     public QueuedByOtherOrgNumberMonitor(JmsTemplate jmsTemplate,
                                          @Value("${difi.move.queue.nextmove-name}") String nextmoveQueue,
@@ -62,28 +63,36 @@ public class QueuedByOtherOrgNumberMonitor {
     }
 
     /**
-     * Any such message at startup is worth a warning: right after {@code difi.move.org.number} has been changed is when
-     * messages with the old organization number can still be removed or sent again.
+     * Runs on the scheduler, never on the main thread at startup: with a {@code failover:} broker URL, browsing waits
+     * for as long as the broker is unreachable, and the application would not get ready meanwhile.
+     * <p>
+     * At the first check, shortly after startup, any such message is worth a warning: right after
+     * {@code difi.move.org.number} has been changed is when messages with the old organization number can still be
+     * removed or sent again. After that, only a pile-up is.
      */
-    @EventListener(ApplicationReadyEvent.class)
-    public void checkAtStartup() {
-        check(true);
+    @Scheduled(fixedDelay = CHECK_INTERVAL_MS, initialDelay = FIRST_CHECK_DELAY_MS)
+    public void checkQueues() {
+        // Until a check has succeeded, for example because the broker was not reachable yet, the next one is the first
+        if (check(firstCheck.get())) {
+            firstCheck.set(false);
+        }
     }
 
-    @Scheduled(fixedDelay = CHECK_INTERVAL_MS, initialDelay = CHECK_INTERVAL_MS)
-    public void checkPeriodically() {
-        check(false);
-    }
-
-    private void check(boolean atStartup) {
+    /**
+     * @return true if both queues could be checked
+     */
+    private boolean check(boolean firstCheck) {
+        boolean checked = true;
         for (String queue : new String[]{nextmoveQueue, dlq}) {
             try {
-                warning(queue, countQueuedByOtherOrgNumbers(queue), atStartup).ifPresent(log::warn);
+                warning(queue, countQueuedByOtherOrgNumbers(queue), firstCheck).ifPresent(log::warn);
             } catch (RuntimeException e) {
-                // Only a diagnostic: it must never stop the startup or the scheduler
+                // Only a diagnostic: it must never stop the scheduled checks
                 log.warn("Could not check queue {} for messages queued by other organization numbers: {}", queue, e.getMessage());
+                checked = false;
             }
         }
+        return checked;
     }
 
     /**
@@ -109,9 +118,9 @@ public class QueuedByOtherOrgNumberMonitor {
         return counts == null ? Collections.emptyMap() : counts;
     }
 
-    Optional<String> warning(String queue, Map<String, Integer> counts, boolean atStartup) {
+    Optional<String> warning(String queue, Map<String, Integer> counts, boolean firstCheck) {
         int total = counts.values().stream().mapToInt(Integer::intValue).sum();
-        if (total == 0 || (!atStartup && total < WARNING_THRESHOLD)) {
+        if (total == 0 || (!firstCheck && total < WARNING_THRESHOLD)) {
             return Optional.empty();
         }
         return Optional.of(("Queue %s has %s%d messages queued by other organization numbers than %s (%s), which this"
