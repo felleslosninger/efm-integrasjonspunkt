@@ -53,10 +53,15 @@ public class DBMessagePersister implements MessagePersister {
     }
 
     @Override
-    @Transactional(readOnly = true) // readOnly will not actually be applied when joining existsing transaction
+    // readOnly will not actually be applied when joining existing transaction.
+    //
+    // noRollbackFor: a missing file is not a database error. Without it, the transaction proxy would mark a
+    // joined transaction rollback-only when MessageFileNotFoundException (a RuntimeException) leaves this
+    // method, even if the caller catches it. The caller's own changes, e.g. NextMoveMessageInService.popMessage
+    // deleting the message and registering status FEIL, would then fail to commit with
+    // UnexpectedRollbackException.
+    @Transactional(readOnly = true, noRollbackFor = MessageFileNotFoundException.class)
     public Resource read(String messageId, String filename) throws IOException {
-        // NOTE : When throwing MessageFileNotFoundException (a PersistenceException, which is a RuntimeException) the active transaction
-        // will be marked for rollback even if we later catch it explicitly.
         NextMoveMessageEntry entry = repo.findByMessageIdAndFilename(messageId, filename).findFirst()
                 .orElseThrow(() -> new MessageFileNotFoundException(messageId, filename));
 
