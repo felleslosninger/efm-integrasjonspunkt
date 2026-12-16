@@ -30,7 +30,17 @@ public class SvarInnNextMoveForwarder implements Consumer<Forsendelse> {
         try {
             promiseMaker.promise(reject -> {
                 SvarInnPackage svarInnPackage = svarInnNextMoveConverter.convert(forsendelse, reject);
-                nextMoveQueue.enqueueIncomingMessage(svarInnPackage.getSbd(), ServiceIdentifier.DPF, svarInnPackage.getAsic());
+                try {
+                    nextMoveQueue.enqueueIncomingMessage(svarInnPackage.getSbd(), ServiceIdentifier.DPF, svarInnPackage.getAsic());
+                } catch (RuntimeException e) {
+                    // Rejected before the package is closed: closing makes the thread creating the asic fail too, and
+                    // the first rejection is the one that is reported
+                    reject.reject(e);
+                    throw e;
+                } finally {
+                    // Also when enqueueing fails, so the download does not hold its connection to SvarInn
+                    svarInnPackage.close();
+                }
                 return null;
             }).await();
         } catch (PromiseRuntimeException e) {

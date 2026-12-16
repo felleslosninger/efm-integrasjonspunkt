@@ -41,6 +41,7 @@ import javax.xml.parsers.ParserConfigurationException;
 import java.math.BigInteger;
 import java.time.Year;
 import java.util.*;
+import java.util.stream.Stream;
 
 import static com.google.common.base.Strings.isNullOrEmpty;
 import static org.springframework.util.StringUtils.hasText;
@@ -90,13 +91,22 @@ public class SvarInnNextMoveConverter {
             sbd.addScope(ScopeFactory.fromRef(ScopeType.RECEIVER_REF, forsendelse.getSvarPaForsendelse()));
         }
 
-        Resource asic = asicHandler.createCmsEncryptedAsice(
-            NextMoveOutMessage.of(sbd, ServiceIdentifier.DPF),
-            arkivmeldingFile,
-            svarInnService.getAttachments(forsendelse, reject),
-            keystoreHelper.getX509Certificate(), reject);
+        NextMoveOutMessage message = NextMoveOutMessage.of(sbd, ServiceIdentifier.DPF);
+        Stream<Document> attachments = svarInnService.getAttachments(forsendelse, reject);
+        try {
+            Resource asic = asicHandler.createCmsEncryptedAsice(
+                message,
+                arkivmeldingFile,
+                attachments,
+                keystoreHelper.getX509Certificate(), reject);
 
-        return new SvarInnPackage(sbd, asic);
+            // The caller closes the package, and with it the download, when it is done with the asic
+            return new SvarInnPackage(sbd, asic, attachments::close);
+        } catch (Throwable t) {
+            // Else the download would hold its connection to SvarInn forever, see SvarInnService.getAttachments
+            attachments.close();
+            throw t;
+        }
     }
 
     private static Iso6523 toSenderIso6523(String orgnr) {

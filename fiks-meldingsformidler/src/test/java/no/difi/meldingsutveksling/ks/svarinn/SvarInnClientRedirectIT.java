@@ -56,7 +56,7 @@ class SvarInnClientRedirectIT {
 
     private byte[] download(Forsendelse forsendelse) throws Exception {
         try (InputStream is = client.downloadZipFile(forsendelse, e -> {
-        }).getInputStream()) {
+        })) {
             return is.readAllBytes();
         }
     }

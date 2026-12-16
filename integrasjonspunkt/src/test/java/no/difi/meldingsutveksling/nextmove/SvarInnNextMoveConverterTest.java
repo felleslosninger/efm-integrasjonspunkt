@@ -12,10 +12,12 @@ import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.Iso6523;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
+import no.difi.meldingsutveksling.fiks.svarinn.SvarInnPackage;
 import no.difi.meldingsutveksling.ks.svarinn.Forsendelse;
 import no.difi.meldingsutveksling.ks.svarinn.SvarInnService;
 import no.difi.meldingsutveksling.sbd.SBDFactory;
 import no.difi.move.common.cert.KeystoreHelper;
+import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.move.common.io.pipe.Reject;
 import org.apache.commons.compress.utils.Lists;
 import org.jetbrains.annotations.NotNull;
@@ -40,10 +42,13 @@ import jakarta.xml.bind.JAXBException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -395,6 +400,32 @@ class SvarInnNextMoveConverterTest {
         target.convert(svarInnPackage, reject);
 
         assertEquals(25, captureJournalpost().getJournalsekvensnummer().intValue());
+    }
+
+    @Test
+    void convert_CreatingAsicFails_ClosesTheDownload() {
+        // Else the download would hold its connection to SvarInn forever
+        AtomicBoolean downloadClosed = new AtomicBoolean();
+        when(svarInnServiceMock.getAttachments(any(), any()))
+            .thenReturn(Stream.<Document>empty().onClose(() -> downloadClosed.set(true)));
+        when(keystoreHelperMock.getX509Certificate()).thenThrow(new IllegalStateException("keystore unavailable"));
+
+        assertThrows(IllegalStateException.class, () -> target.convert(svarInnPackage, reject));
+
+        assertTrue(downloadClosed.get());
+    }
+
+    @Test
+    void convert_ClosingThePackage_ClosesTheDownload() {
+        AtomicBoolean downloadClosed = new AtomicBoolean();
+        when(svarInnServiceMock.getAttachments(any(), any()))
+            .thenReturn(Stream.<Document>empty().onClose(() -> downloadClosed.set(true)));
+
+        SvarInnPackage converted = target.convert(svarInnPackage, reject);
+        assertFalse(downloadClosed.get());
+        converted.close();
+
+        assertTrue(downloadClosed.get());
     }
 
     private List<String> captureVirksomhetsspesifikkeMetadata() throws JAXBException {

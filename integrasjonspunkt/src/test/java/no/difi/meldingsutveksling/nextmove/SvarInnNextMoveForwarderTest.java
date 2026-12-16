@@ -12,6 +12,7 @@ import no.difi.meldingsutveksling.ks.svarinn.Forsendelse;
 import no.difi.meldingsutveksling.ks.svarinn.SvarInnService;
 import no.difi.move.common.io.pipe.PromiseMaker;
 import no.difi.move.common.io.pipe.PromiseRuntimeException;
+import no.difi.move.common.io.pipe.Reject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -61,7 +62,8 @@ class SvarInnNextMoveForwarderTest {
     void accept_ConvertedForsendelse_IsQueuedAndConfirmed() {
         StandardBusinessDocument sbd = mock(StandardBusinessDocument.class);
         Resource asic = mock(Resource.class);
-        when(converter.convert(eq(forsendelse), any())).thenReturn(new SvarInnPackage(sbd, asic));
+        when(converter.convert(eq(forsendelse), any())).thenReturn(new SvarInnPackage(sbd, asic, () -> {
+        }));
 
         target.accept(forsendelse);
 
@@ -161,9 +163,54 @@ class SvarInnNextMoveForwarderTest {
     }
 
     @Test
+    void accept_PackageIsClosedAfterItIsQueued() {
+        StandardBusinessDocument sbd = mock(StandardBusinessDocument.class);
+        Resource asic = mock(Resource.class);
+        Runnable closeDownload = mock(Runnable.class);
+        when(converter.convert(eq(forsendelse), any())).thenReturn(new SvarInnPackage(sbd, asic, closeDownload));
+
+        target.accept(forsendelse);
+
+        var inOrder = inOrder(nextMoveQueue, closeDownload);
+        inOrder.verify(nextMoveQueue).enqueueIncomingMessage(sbd, ServiceIdentifier.DPF, asic);
+        inOrder.verify(closeDownload).run();
+    }
+
+    @Test
+    void accept_QueueFailure_PackageIsClosed() {
+        // Else the download would hold its connection to SvarInn forever
+        Runnable closeDownload = mock(Runnable.class);
+        when(converter.convert(eq(forsendelse), any()))
+            .thenReturn(new SvarInnPackage(mock(StandardBusinessDocument.class), mock(Resource.class), closeDownload));
+        doThrow(new IllegalStateException("database down"))
+            .when(nextMoveQueue).enqueueIncomingMessage(any(), any(), any());
+
+        assertThrows(PromiseRuntimeException.class, () -> target.accept(forsendelse));
+
+        verify(closeDownload).run();
+    }
+
+    @Test
+    void accept_QueueFailure_IsReportedRatherThanTheFailureCausedByClosingThePackage() {
+        // Closing the package makes the thread creating the asic fail, and that thread rejects the promise too
+        RuntimeException databaseDown = new IllegalStateException("database down");
+        when(converter.convert(eq(forsendelse), any())).thenAnswer(invocation -> {
+            Reject reject = invocation.getArgument(1);
+            return new SvarInnPackage(mock(StandardBusinessDocument.class), mock(Resource.class),
+                () -> reject.reject(new IllegalStateException("Could not add manifest to ASiC-E!")));
+        });
+        doThrow(databaseDown).when(nextMoveQueue).enqueueIncomingMessage(any(), any(), any());
+
+        var thrown = assertThrows(PromiseRuntimeException.class, () -> target.accept(forsendelse));
+
+        assertSame(databaseDown, thrown.getCause());
+    }
+
+    @Test
     void accept_QueueFailure_IsNotReportedToFiksSoItIsRetried() {
         when(converter.convert(eq(forsendelse), any()))
-            .thenReturn(new SvarInnPackage(mock(StandardBusinessDocument.class), mock(Resource.class)));
+            .thenReturn(new SvarInnPackage(mock(StandardBusinessDocument.class), mock(Resource.class), () -> {
+            }));
         doThrow(new IllegalStateException("database down"))
             .when(nextMoveQueue).enqueueIncomingMessage(any(), any(), any());
 
