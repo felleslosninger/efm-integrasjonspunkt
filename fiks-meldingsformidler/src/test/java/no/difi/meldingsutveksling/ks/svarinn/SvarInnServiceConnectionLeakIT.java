@@ -2,8 +2,8 @@ package no.difi.meldingsutveksling.ks.svarinn;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.pipe.StrictPlumber;
 import no.difi.move.common.dokumentpakking.domain.Document;
-import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -79,7 +79,7 @@ class SvarInnServiceConnectionLeakIT {
             downloadThreads.add(thread);
             return thread;
         });
-        client = new SvarInnClient(new Plumber(executor), props, new RestTemplateBuilder());
+        client = new SvarInnClient(new StrictPlumber(executor), props, new RestTemplateBuilder());
         decryptor = mock(SvarInnFileDecryptor.class);
         service = new SvarInnService(client, decryptor, props);
 
@@ -180,12 +180,15 @@ class SvarInnServiceConnectionLeakIT {
     }
 
     @Test
-    void failedDownloadIsRejectedAlsoWhenTheReaderClosesAfterTheEnd() throws Exception {
+    void failedDownloadIsRejectedAndMakesReadingFail() throws Exception {
         try (InputStream in = client.downloadZipFile(forsendelse("2"), reject)) {
-            assertThat(in.readAllBytes()).isEmpty();
+            // Not the end of the stream, which the reader would take for the whole file
+            assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class)
+                    .hasCauseInstanceOf(HttpServerErrorException.class);
         }
 
         awaitDownloads();
+        // Rejected also when the reader closes after the failure
         assertThat(rejected).singleElement().isInstanceOf(HttpServerErrorException.class);
     }
 }

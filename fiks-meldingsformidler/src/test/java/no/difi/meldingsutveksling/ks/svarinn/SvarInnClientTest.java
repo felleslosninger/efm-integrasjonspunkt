@@ -1,7 +1,7 @@
 package no.difi.meldingsutveksling.ks.svarinn;
 
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
-import no.difi.move.common.io.pipe.Plumber;
+import no.difi.meldingsutveksling.pipe.StrictPlumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,7 +20,7 @@ class SvarInnClientTest {
 
     private static final String BASE_URL = "https://svarut.ks.no/tjenester/svarinn";
 
-    private Plumber plumber;
+    private StrictPlumber plumber;
     private SvarInnClient client;
 
     @BeforeEach
@@ -30,7 +30,7 @@ class SvarInnClientTest {
                 .setBaseUrl(BASE_URL)
                 .setConnectTimeout(1000)
                 .setReadTimeout(1000);
-        plumber = mock(Plumber.class);
+        plumber = mock(StrictPlumber.class);
         client = new SvarInnClient(plumber, props, new RestTemplateBuilder());
     }
 

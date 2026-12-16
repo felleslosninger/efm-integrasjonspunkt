@@ -24,8 +24,15 @@ public class SvarInnZipFactory {
     private final CreateCMSDocument createCMSDocument;
     private final KeystoreHelper fiksKeystoreHelper;
 
-    @SneakyThrows
     ByteArrayResource createSvarInnZip(Message message) {
+        return encrypt(createZip(message));
+    }
+
+    /**
+     * The zip file before it is encrypted.
+     */
+    @SneakyThrows
+    ByteArrayResource createZip(Message message) {
         WritableByteArrayResource resource = new WritableByteArrayResource();
 
         try (ZipOutputStream out = new ZipOutputStream(resource.getOutputStream())) {
@@ -36,7 +43,7 @@ public class SvarInnZipFactory {
             }
         }
 
-        return encrypt(resource);
+        return new ByteArrayResource(resource.toByteArray());
     }
 
     private ByteArrayResource encrypt(Resource resource) {

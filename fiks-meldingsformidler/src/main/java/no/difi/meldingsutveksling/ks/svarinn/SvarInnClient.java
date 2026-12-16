@@ -4,7 +4,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
-import no.difi.move.common.io.pipe.Plumber;
+import no.difi.meldingsutveksling.pipe.StrictPlumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.AutoCloseInputStream;
@@ -20,7 +20,6 @@ import org.springframework.web.client.RestTemplate;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.PipedInputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -37,13 +36,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @Slf4j
 public class SvarInnClient {
 
-    private final Plumber plumber;
+    private final StrictPlumber plumber;
     private final IntegrasjonspunktProperties props;
 
     @Getter private final String rootUri;
     @Getter private final RestTemplate restTemplate;
 
-    public SvarInnClient(Plumber plumber, IntegrasjonspunktProperties props, RestTemplateBuilder restTemplateBuilder) {
+    public SvarInnClient(StrictPlumber plumber, IntegrasjonspunktProperties props, RestTemplateBuilder restTemplateBuilder) {
         this.plumber = plumber;
         this.props = props;
         this.rootUri = props.getFiks().getInn().getBaseUrl();
@@ -89,7 +88,9 @@ public class SvarInnClient {
      * closed), and the connection is released. Without that, the download waits for a reader forever, since the thread
      * that read last is a pool thread that lives on, and when the pool runs out of connections, every request to SvarInn
      * waits for one and fails. A download that fails since the stream was closed is not reported to reject, so the
-     * failure that made the caller stop is the one that is reported.
+     * failure that made the caller stop is the one that is reported. A download that fails by itself, for instance when
+     * the connection is lost, makes reading the stream fail where it stopped, so the part of the file that was
+     * downloaded is never taken for the whole file, see {@link StrictPlumber}.
      */
     InputStream downloadZipFile(Forsendelse forsendelse, Reject reject) {
         URI downloadUri = toDownloadUri(forsendelse);
@@ -102,7 +103,7 @@ public class SvarInnClient {
                 reject.reject(t);
             }
         };
-        PipedInputStream outlet = plumber.pipe("downloading zip file", inlet ->
+        InputStream download = plumber.pipe("downloading zip file", inlet ->
                 restTemplate.execute(downloadUri,
                         HttpMethod.GET,
                         request -> {
@@ -120,9 +121,9 @@ public class SvarInnClient {
                             log.info("File for forsendelse {} was downloaded ({} bytes)", forsendelse.getId(), bytes);
                             return null;
                         }), rejectUnlessClosedByReader
-        ).outlet();
-        return new FilterInputStream(outlet) {
-            // The pipe returns the end when the download has stopped, also when it failed
+        );
+        return new FilterInputStream(download) {
+            // The end is only returned when the whole file was downloaded
             private volatile boolean endReached;
 
             @Override

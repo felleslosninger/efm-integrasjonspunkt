@@ -17,6 +17,7 @@ import org.springframework.util.StreamUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -82,12 +83,20 @@ public class SvarInnService {
 
             private final ZipInputStream stream = new ZipInputStream(inputStream);
             private ZipEntry entry;
+            private boolean drained;
 
             @Override
             @SneakyThrows
             public boolean hasNext() {
                 if (entry == null) {
                     entry = stream.getNextEntry();
+                }
+                if (entry == null && !drained) {
+                    // getNextEntry also returns null when the file ends where an entry should start, as when it is cut
+                    // off between entries, and the decryption then ends with an EOFException that getNextEntry swallows.
+                    // Reading the rest of the decrypted file makes that fail, and reads the download to its end
+                    drained = true;
+                    inputStream.transferTo(OutputStream.nullOutputStream());
                 }
 
                 return entry != null;
