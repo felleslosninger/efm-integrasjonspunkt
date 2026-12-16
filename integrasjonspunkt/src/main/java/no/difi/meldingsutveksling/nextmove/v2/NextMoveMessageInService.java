@@ -84,16 +84,10 @@ public class NextMoveMessageInService {
             String errorMsg = "Can not read file \"%s\" for message [messageId=%s, sender=%s], removing from queue.".formatted(
                 ASIC_FILE, message.getMessageId(), message.getSenderIdentifier());
             Audit.error(errorMsg, markerFrom(message), e);
-            if (e instanceof PersistenceException) {
-                // PersistenceException is a RuntimeException, if thrown from cryptoMessagePersister.read()
-                // the active transaction will already be marked for rollback EVEN if we catch that exception
-                // explicitly here.
-                //
-                // This cause database calls for messageRepo.delete() and conversationService.registerStatus() to fail.
-                // We log this situation as a warning to be able to assess if this is a problem.
-                //
-                log.warn("Unexpected PersistenceException when reading asic for messageId={}", messageId);
-            }
+            // A missing file (MessageFileNotFoundException) does not mark this transaction rollback-only (see
+            // DBMessagePersister.read), so the delete and status below are committed. Another
+            // PersistenceException that leaves the transactional DBMessagePersister.read does: then the commit
+            // fails with UnexpectedRollbackException, and the message is left in the queue for a later pop.
             messageRepo.delete(message);
             conversationService.registerStatus(messageId, ReceiptStatus.FEIL, errorMsg);
             // REQUIRES_NEW ensures this transaction commits before the controller's transaction
