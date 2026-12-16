@@ -8,6 +8,7 @@ import com.nimbusds.jose.proc.BadJWSException;
 import lombok.SneakyThrows;
 import no.difi.meldingsutveksling.config.CacheConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.serviceregistry.client.ServiceRegistryRestClient;
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.EntityType;
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.IdentifierResource;
@@ -32,6 +33,7 @@ import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Objects;
 import java.util.UUID;
@@ -39,6 +41,7 @@ import java.util.UUID;
 import static no.difi.meldingsutveksling.ServiceIdentifier.DPO;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.*;
@@ -124,6 +127,51 @@ public class ServiceRegistryLookupTest {
         when(client.getResource(eq("identifier/{identifier}"), anyMap())).thenThrow(new HttpClientErrorException(HttpStatus.NOT_FOUND));
 
         assertThrows(ServiceRegistryLookupException.class, () -> this.service.getServiceRecord(SRParameter.builder(ORGNR).build()));
+    }
+
+    @Test
+    public void serviceRecordsLookupWithInvalidIdentifier() throws BadJWSException {
+        byte[] body = "{\"error_code\":\"\",\"error_description\":\"Invalid value for 'identifier'\"}".getBytes(StandardCharsets.UTF_8);
+        when(client.getResource(eq("identifier/{identifier}"), anyMap()))
+                .thenThrow(HttpClientErrorException.create(HttpStatus.BAD_REQUEST, "Bad Request", HttpHeaders.EMPTY, body, StandardCharsets.UTF_8));
+
+        MeldingsUtvekslingRuntimeException e = assertThrows(MeldingsUtvekslingRuntimeException.class,
+                () -> this.service.getServiceRecords(SRParameter.builder("1234").build()));
+        ServiceRegistryBadRequestException cause = assertInstanceOf(ServiceRegistryBadRequestException.class, e.getCause());
+        assertThat(cause.getErrorDescription(), is("Invalid value for 'identifier'"));
+    }
+
+    @Test
+    public void serviceRecordsLookupWithInvalidIdentifierAndUnparsableErrorResponse() throws BadJWSException {
+        when(client.getResource(eq("identifier/{identifier}"), anyMap()))
+                .thenThrow(HttpClientErrorException.create(HttpStatus.BAD_REQUEST, "Bad Request", HttpHeaders.EMPTY, "not json".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+
+        MeldingsUtvekslingRuntimeException e = assertThrows(MeldingsUtvekslingRuntimeException.class,
+                () -> this.service.getServiceRecords(SRParameter.builder("1234").build()));
+        ServiceRegistryBadRequestException cause = assertInstanceOf(ServiceRegistryBadRequestException.class, e.getCause());
+        assertThat(cause.getErrorDescription(), is("Bad Request"));
+    }
+
+    @Test
+    public void serviceRecordsLookupWithInvalidIdentifierAndNoErrorDescription() throws BadJWSException {
+        when(client.getResource(eq("identifier/{identifier}"), anyMap()))
+                .thenThrow(HttpClientErrorException.create(HttpStatus.BAD_REQUEST, "Bad Request", HttpHeaders.EMPTY, "{}".getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
+
+        MeldingsUtvekslingRuntimeException e = assertThrows(MeldingsUtvekslingRuntimeException.class,
+                () -> this.service.getServiceRecords(SRParameter.builder("1234").build()));
+        ServiceRegistryBadRequestException cause = assertInstanceOf(ServiceRegistryBadRequestException.class, e.getCause());
+        assertThat(cause.getErrorDescription(), is("Bad Request"));
+    }
+
+    @Test
+    public void serviceRecordsLookupRejectedWithOtherClientErrorIsNotBadRequest() throws BadJWSException {
+        when(client.getResource(eq("identifier/{identifier}"), anyMap()))
+                .thenThrow(HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Forbidden", HttpHeaders.EMPTY, null, null));
+
+        MeldingsUtvekslingRuntimeException e = assertThrows(MeldingsUtvekslingRuntimeException.class,
+                () -> this.service.getServiceRecords(SRParameter.builder(ORGNR).build()));
+        assertInstanceOf(ServiceRegistryLookupException.class, e.getCause());
+        assertThat(e.getCause() instanceof ServiceRegistryBadRequestException, is(false));
     }
 
     @ParameterizedTest
