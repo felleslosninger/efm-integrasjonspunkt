@@ -1,5 +1,7 @@
 package no.difi.meldingsutveksling.receipt;
 
+import jakarta.jms.Session;
+import jakarta.jms.TextMessage;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.status.Conversation;
@@ -8,6 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jms.UncategorizedJmsException;
@@ -30,6 +33,8 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class StatusQueueTest {
 
+    private static final String ORG_NUMBER = "910075918";
+
     @Mock
     private JmsTemplate jmsTemplate;
 
@@ -42,6 +47,10 @@ class StatusQueueTest {
         IntegrasjonspunktProperties props = new IntegrasjonspunktProperties();
         props.setFeature(new IntegrasjonspunktProperties.FeatureToggle());
         props.getFeature().setStatusQueueIncludes(Set.of(ServiceIdentifier.DPO));
+        props.setQueue(new IntegrasjonspunktProperties.Queue());
+        props.getQueue().setStatusName("STATUS");
+        props.setOrg(new IntegrasjonspunktProperties.Organization());
+        props.getOrg().setNumber(ORG_NUMBER);
         statusQueue = new StatusQueue(jmsTemplate, props);
 
         status = mock(MessageStatus.class);
@@ -64,6 +73,24 @@ class StatusQueueTest {
         statusQueue.enqueueStatus(status, conversation);
 
         verify(jmsTemplate).send(eq("STATUS"), any(MessageCreator.class));
+    }
+
+    /**
+     * Integrasjonspunkt sharing the status queue only read and remove the statuses marked with their own organization
+     * number, see {@link StatusQueueSharedBrokerIT}.
+     */
+    @Test
+    void marksStatusWithOrganizationNumberOfThisIntegrasjonspunkt() throws Exception {
+        statusQueue.enqueueStatus(status, conversation);
+
+        ArgumentCaptor<MessageCreator> messageCreator = ArgumentCaptor.forClass(MessageCreator.class);
+        verify(jmsTemplate).send(eq("STATUS"), messageCreator.capture());
+        Session session = mock(Session.class);
+        TextMessage message = mock(TextMessage.class);
+        when(session.createTextMessage("42")).thenReturn(message);
+        messageCreator.getValue().createMessage(session);
+        verify(message).setJMSCorrelationID("42");
+        verify(message).setStringProperty(StatusQueue.QUEUED_BY_PROPERTY, ORG_NUMBER);
     }
 
     @Test

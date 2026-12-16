@@ -154,6 +154,12 @@ public class IntegrasjonspunktProperties {
         private String nextmoveName;
         @NotNull
         private String dlqName;
+        /**
+         * Queue with the ids of new statuses for {@code GET /api/statuses/peek}, for the services in
+         * {@code difi.move.feature.statusQueueIncludes}.
+         */
+        @NotNull
+        private String statusName;
     }
 
     public FeatureToggle getFeature() {
