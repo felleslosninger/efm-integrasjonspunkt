@@ -28,8 +28,29 @@ import java.io.IOException;
 @Slf4j
 public class InternalQueue {
 
+    /**
+     * JMS property with the organization number of the integrasjonspunkt that put the message on the queue.
+     * <p>
+     * Several integrasjonspunkt may share one ActiveMQ broker, for example one per organization on the same server.
+     * With the default queue names they also share the queues, but each has its own database. A message picked up by
+     * another integrasjonspunkt than the one that queued it can not be sent from there: neither the message, its files
+     * nor its conversation is in that database, and the message would be lost, still in status OPPRETTET where it was
+     * created. The listeners therefore only take messages queued by this integrasjonspunkt.
+     */
+    static final String QUEUED_BY_PROPERTY = "queuedByOrgNumber";
+
+    /**
+     * Messages queued by this integrasjonspunkt, and messages without {@link #QUEUED_BY_PROPERTY}: those queued before
+     * the property was introduced, and dead letters from queues that do not set it.
+     */
+    static final String OWN_MESSAGES_SELECTOR =
+            QUEUED_BY_PROPERTY + " = '${difi.move.org.number}' OR " + QUEUED_BY_PROPERTY + " IS NULL";
+
     @Value("${difi.move.queue.nextmove-name}")
     private String nextmoveQueue;
+
+    @Value("${difi.move.org.number}")
+    private String orgNumber;
 
     private final JmsTemplate jmsTemplate;
     private final NextMoveSender nextMoveSender;
@@ -46,7 +67,8 @@ public class InternalQueue {
         this.deadLetterQueueHandler = deadLetterQueueHandler;
     }
 
-    @JmsListener(destination = "${difi.move.queue.nextmove-name}", containerFactory = "myJmsContainerFactory")
+    @JmsListener(destination = "${difi.move.queue.nextmove-name}", containerFactory = "myJmsContainerFactory",
+            selector = OWN_MESSAGES_SELECTOR)
     public void nextMoveListener(byte[] message, Session session) {
         NextMoveOutMessage nextMoveMessage;
         try {
@@ -89,12 +111,13 @@ public class InternalQueue {
     }
 
     /**
-     * Log failed messages as errors
+     * Log failed messages as errors. ActiveMQ keeps the JMS properties when it moves a message to the dead letter
+     * queue, so a dead letter is only taken by the integrasjonspunkt that queued it, see {@link #QUEUED_BY_PROPERTY}.
      *
      * @param message the message
      * @param session {@link Session}
      */
-    @JmsListener(destination = "${difi.move.queue.dlq-name}")
+    @JmsListener(destination = "${difi.move.queue.dlq-name}", selector = OWN_MESSAGES_SELECTOR)
     public void dlqListener(byte[] message, Session session) {
         deadLetterQueueHandler.handleDlqMessage(message);
     }
@@ -102,7 +125,10 @@ public class InternalQueue {
     public void enqueueNextMove(NextMoveOutMessage msg) {
         try (ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
             objectMapper.writeValue(bos, msg);
-            jmsTemplate.convertAndSend(nextmoveQueue, bos.toByteArray());
+            jmsTemplate.convertAndSend(nextmoveQueue, bos.toByteArray(), jmsMessage -> {
+                jmsMessage.setStringProperty(QUEUED_BY_PROPERTY, orgNumber);
+                return jmsMessage;
+            });
         } catch (IOException | JacksonException e) {
             throw new NextMoveRuntimeException("Unable to marshall NextMove message with id=%s".formatted(msg.getMessageId()), e);
         }
