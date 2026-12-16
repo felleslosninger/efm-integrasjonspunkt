@@ -91,7 +91,8 @@ public class NextMoveSender {
      * not marked as failed, and only the clean-up is (re)done.</li>
      * <li>Otherwise the message can not be sent. A {@link QueueInterruptException} makes {@code InternalQueue}
      * register status FEIL and remove the message right away. If there is no conversation either, the message is
-     * unknown to this database, and the error says that the queue may be shared with another integrasjonspunkt (see
+     * unknown to this database, and the error says that the queue may be shared with another integrasjonspunkt with the
+     * same organization number, or that the message was queued before the messages were marked (see
      * {@code InternalQueue.QUEUED_BY_PROPERTY}).</li>
      * </ul>
      * A status message is left alone: its messageId belongs to the received message it is about, so neither the
@@ -117,9 +118,14 @@ public class NextMoveSender {
             String error = "The files of the message are missing, and the message has not been sent: %s"
                     .formatted(missingFile.get().getMessage());
             if (conversation.isEmpty()) {
+                // This integrasjonspunkt only takes messages marked with its own organization number, or not marked at
+                // all, so the message is most likely from one of those two
                 error += ". The message is not in the database of this integrasjonspunkt at all. It may have been queued"
                         + " by another integrasjonspunkt with its own database that shares the message queue"
-                        + " (difi.move.queue.nextmove-name) with this one";
+                        + " (difi.move.queue.nextmove-name) with this one: either one with the same organization number"
+                        + " (difi.move.org.number), or any of them if the message was queued by a version that did not"
+                        + " mark the messages with the organization number. Give each integrasjonspunkt its own queue"
+                        + " or its own ActiveMQ";
             }
             throw new QueueInterruptException(error);
         }

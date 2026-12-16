@@ -1,6 +1,10 @@
 package no.difi.meldingsutveksling.nextmove;
 
 import jakarta.jms.BytesMessage;
+import jakarta.jms.Connection;
+import jakarta.jms.JMSException;
+import jakarta.jms.MessageConsumer;
+import jakarta.jms.Session;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.config.JmsConfiguration;
 import org.apache.activemq.ActiveMQConnectionFactory;
@@ -20,6 +24,7 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,6 +57,7 @@ class InternalQueueSharedBrokerIT {
     static final String OTHER_ORG = "991825827";
     static final String NEXTMOVE_QUEUE = "nextmove";
     static final String DLQ = "ActiveMQ.DLQ";
+    static final String BROKER_URL = "vm://internal-queue-shared-broker-it?broker.persistent=false&broker.useJmx=false";
 
     private static final long TIMEOUT_MS = 10_000;
 
@@ -96,6 +102,43 @@ class InternalQueueSharedBrokerIT {
         assertThat(messageIdsOn(DLQ)).contains(other.getMessageId());
     }
 
+    /**
+     * The broker moves a message that has failed too many times to the dead letter queue. The marking must survive the
+     * move, or the dead letter queue would hand the dead letters of all integrasjonspunkt to any of them.
+     */
+    @Test
+    void deadLettersKeepTheMarkingWhenTheBrokerMovesThem() throws Exception {
+        String queue = "dead-letter-" + UUID.randomUUID();
+        NextMoveOutMessage own = message();
+        NextMoveOutMessage other = message();
+        send(queue, own, OWN_ORG);
+        send(queue, other, OTHER_ORG);
+
+        failForGood(queue, 2);
+
+        verify(deadLetterQueueHandler, timeout(TIMEOUT_MS)).handleDlqMessage(payloadOf(own));
+        verify(deadLetterQueueHandler, after(1000).never()).handleDlqMessage(payloadOf(other));
+        assertThat(messageIdsOn(DLQ)).contains(other.getMessageId());
+    }
+
+    /**
+     * On a queue of its own without a listener, so that only the messages of this test are on it.
+     */
+    @Test
+    void monitorCountsOnlyMessagesQueuedByOtherOrganizationNumbers() {
+        String queue = "monitor-" + UUID.randomUUID();
+        String thirdOrg = "974760673";
+        send(queue, message(), OWN_ORG);
+        send(queue, message(), null);
+        send(queue, message(), OTHER_ORG);
+        send(queue, message(), OTHER_ORG);
+        send(queue, message(), thirdOrg);
+
+        QueuedByOtherOrgNumberMonitor monitor = new QueuedByOtherOrgNumberMonitor(jmsTemplate, NEXTMOVE_QUEUE, DLQ, OWN_ORG);
+
+        assertThat(monitor.countQueuedByOtherOrgNumbers(queue)).isEqualTo(Map.of(OTHER_ORG, 2, thirdOrg, 1));
+    }
+
     private NextMoveOutMessage message() {
         String messageId = UUID.randomUUID().toString();
         NextMoveOutMessage message = mock(NextMoveOutMessage.class);
@@ -118,6 +161,24 @@ class InternalQueueSharedBrokerIT {
             }
             return jmsMessage;
         });
+    }
+
+    /**
+     * Takes the messages from the queue and rolls back, without redeliveries, so the broker moves them to the dead
+     * letter queue right away.
+     */
+    private static void failForGood(String queue, int messages) throws JMSException {
+        ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(BROKER_URL);
+        factory.getRedeliveryPolicy().setMaximumRedeliveries(0);
+        try (Connection connection = factory.createConnection()) {
+            connection.start();
+            Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+            MessageConsumer consumer = session.createConsumer(session.createQueue(queue));
+            for (int i = 0; i < messages; i++) {
+                assertThat(consumer.receive(TIMEOUT_MS)).isNotNull();
+                session.rollback();
+            }
+        }
     }
 
     private static byte[] payloadOf(NextMoveOutMessage message) {
@@ -147,7 +208,7 @@ class InternalQueueSharedBrokerIT {
         @Bean
         ActiveMQConnectionFactory activeMqConnectionFactory() {
             ActiveMQProperties activeMQProperties = new ActiveMQProperties();
-            activeMQProperties.setBrokerUrl("vm://internal-queue-shared-broker-it?broker.persistent=false&broker.useJmx=false");
+            activeMQProperties.setBrokerUrl(BROKER_URL);
             return jmsConfiguration.activeMqConnectionFactory(activeMQProperties, integrasjonspunktProperties());
         }
 

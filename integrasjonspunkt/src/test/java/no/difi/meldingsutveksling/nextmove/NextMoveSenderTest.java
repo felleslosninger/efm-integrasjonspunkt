@@ -224,6 +224,7 @@ public class NextMoveSenderTest {
 
         assertTrue(e.getMessage().contains("filename=file-1 not found in database"), e.getMessage());
         assertTrue(e.getMessage().contains("shares the message queue"), e.getMessage());
+        assertTrue(e.getMessage().contains("same organization number"), e.getMessage());
         verifyNoInteractions(messagePersister, businessMessageFileRepository);
     }
 
