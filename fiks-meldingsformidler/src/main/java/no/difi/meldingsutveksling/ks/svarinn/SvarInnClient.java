@@ -10,7 +10,6 @@ import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.AutoCloseInputStream;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.restclient.RestTemplateBuilder;
-import org.springframework.core.io.InputStreamResource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -18,7 +17,10 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.DefaultResponseErrorHandler;
 import org.springframework.web.client.RestTemplate;
 
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.PipedInputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -26,6 +28,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
@@ -79,9 +82,27 @@ public class SvarInnClient {
         return Arrays.asList(Objects.requireNonNull(body));
     }
 
-    InputStreamResource downloadZipFile(Forsendelse forsendelse, Reject reject) {
+    /**
+     * The file is downloaded in another thread, which holds a connection from the pool until the whole file is written
+     * to the returned stream. The caller must close the stream, also when it stops reading before the end: then writing
+     * to the stream fails, the rest of the response is read and discarded (RestTemplate does that when the response is
+     * closed), and the connection is released. Without that, the download waits for a reader forever, since the thread
+     * that read last is a pool thread that lives on, and when the pool runs out of connections, every request to SvarInn
+     * waits for one and fails. A download that fails since the stream was closed is not reported to reject, so the
+     * failure that made the caller stop is the one that is reported.
+     */
+    InputStream downloadZipFile(Forsendelse forsendelse, Reject reject) {
         URI downloadUri = toDownloadUri(forsendelse);
-        return new InputStreamResource(plumber.pipe("downloading zip file", inlet ->
+        // Set when the reader closes before the end: a download that fails after the end was read, failed by itself
+        AtomicBoolean closedByReader = new AtomicBoolean();
+        Reject rejectUnlessClosedByReader = t -> {
+            if (closedByReader.get()) {
+                log.debug("Download of forsendelse {} stopped, since the file is no longer read", forsendelse.getId(), t);
+            } else {
+                reject.reject(t);
+            }
+        };
+        PipedInputStream outlet = plumber.pipe("downloading zip file", inlet ->
                 restTemplate.execute(downloadUri,
                         HttpMethod.GET,
                         request -> {
@@ -98,8 +119,37 @@ public class SvarInnClient {
                             int bytes = IOUtils.copy(body, inlet);
                             log.info("File for forsendelse {} was downloaded ({} bytes)", forsendelse.getId(), bytes);
                             return null;
-                        }), reject
-        ).outlet());
+                        }), rejectUnlessClosedByReader
+        ).outlet();
+        return new FilterInputStream(outlet) {
+            // The pipe returns the end when the download has stopped, also when it failed
+            private volatile boolean endReached;
+
+            @Override
+            public int read() throws IOException {
+                return endReachedIfNegative(super.read());
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                return endReachedIfNegative(super.read(b, off, len));
+            }
+
+            private int endReachedIfNegative(int result) {
+                if (result < 0) {
+                    endReached = true;
+                }
+                return result;
+            }
+
+            @Override
+            public void close() throws IOException {
+                if (!endReached) {
+                    closedByReader.set(true);
+                }
+                super.close();
+            }
+        };
     }
 
     /**

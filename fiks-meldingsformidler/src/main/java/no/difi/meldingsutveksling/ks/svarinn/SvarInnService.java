@@ -3,6 +3,7 @@ package no.difi.meldingsutveksling.ks.svarinn;
 import com.google.common.collect.Lists;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
+import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.meldingsutveksling.logging.Audit;
@@ -28,6 +29,7 @@ import java.util.zip.ZipInputStream;
 
 import static com.google.common.base.Strings.isNullOrEmpty;
 
+@Slf4j
 @RequiredArgsConstructor
 @ConditionalOnProperty(name = "difi.move.fiks.inn.enable", havingValue = "true")
 @Component
@@ -37,10 +39,27 @@ public class SvarInnService {
     private final SvarInnFileDecryptor decryptor;
     private final IntegrasjonspunktProperties properties;
 
+    /**
+     * Starts the download. The caller must close the returned stream when it is done with the attachments, also when it
+     * fails: until then the download holds a connection to SvarInn, see {@link SvarInnClient#downloadZipFile}.
+     */
     public Stream<Document> getAttachments(Forsendelse forsendelse, Reject reject) {
-        Resource encrypted = svarInnClient.downloadZipFile(forsendelse, reject);
-        Resource decrypted = decryptor.decrypt(encrypted);
-        return unzip(forsendelse, decrypted);
+        InputStream encrypted = svarInnClient.downloadZipFile(forsendelse, reject);
+        try {
+            Resource decrypted = decryptor.decrypt(new InputStreamResource(encrypted));
+            return unzip(forsendelse, decrypted).onClose(() -> closeDownload(forsendelse, encrypted));
+        } catch (Throwable t) {
+            closeDownload(forsendelse, encrypted);
+            throw t;
+        }
+    }
+
+    private static void closeDownload(Forsendelse forsendelse, InputStream encrypted) {
+        try {
+            encrypted.close();
+        } catch (IOException e) {
+            log.warn("Could not close the download of forsendelse with id={}", forsendelse.getId(), e);
+        }
     }
 
     private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted) {
