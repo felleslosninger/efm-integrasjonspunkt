@@ -208,6 +208,25 @@ public class NextMoveSenderTest {
         verify(messageRepo, never()).deleteMessageById(any());
     }
 
+    // Verken filene eller conversation finnes i databasen: meldingen er trolig lagt i køen av et annet
+    // integrasjonspunkt som deler køen med dette. Feilmeldingen skal si det, så feilen er mulig å forstå fra loggen.
+    @Test
+    public void send_pointsToSharedQueue_whenFilesAndConversationAreMissing() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DPI_DIGITAL_MESSAGE;
+        ConversationStrategy strategy = mock(ConversationStrategy.class);
+
+        when(conversationService.findConversation(message.getMessageId())).thenReturn(Optional.empty());
+        when(sbdService.isExpired(message.getSbd())).thenReturn(false);
+        when(strategyFactory.getStrategy(message.getServiceIdentifier())).thenReturn(Optional.of(strategy));
+        doThrow(missingFile(message)).when(strategy).send(message);
+
+        QueueInterruptException e = assertThrows(QueueInterruptException.class, () -> newSender().send(message));
+
+        assertTrue(e.getMessage().contains("filename=file-1 not found in database"), e.getMessage());
+        assertTrue(e.getMessage().contains("shares the message queue"), e.getMessage());
+        verifyNoInteractions(messagePersister, businessMessageFileRepository);
+    }
+
     // To leveranser av samme melding behandles samtidig: den andre sendte meldingen, registrerte SENDT og slettet
     // filene etter at denne hadde passert den første SENDT-sjekken. Meldingen er levert og skal ikke få FEIL. Den
     // skal heller ikke få SENDT en gang til, men oppryddingen gjøres ferdig.

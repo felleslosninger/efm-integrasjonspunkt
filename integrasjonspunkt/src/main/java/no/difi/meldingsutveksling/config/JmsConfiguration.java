@@ -28,7 +28,7 @@ public class JmsConfiguration {
      * {@link #myJmsContainerFactory}); the producer side wraps it in {@link #myJmsConnectionFactory}.
      */
     @Bean
-    ActiveMQConnectionFactory activeMqConnectionFactory(ActiveMQProperties activeMQProps, IntegrasjonspunktProperties props) {
+    public ActiveMQConnectionFactory activeMqConnectionFactory(ActiveMQProperties activeMQProps, IntegrasjonspunktProperties props) {
         ActiveMQConnectionFactory connectionFactory = new ActiveMQConnectionFactory(activeMQProps.getBrokerUrl());
         if (StringUtils.hasText(activeMQProps.getUser())) {
             connectionFactory.setUserName(activeMQProps.getUser());
@@ -101,7 +101,7 @@ public class JmsConfiguration {
      * closes the connection again, and so on.
      */
     @Bean(name = {"jmsListenerContainerFactory", "myJmsContainerFactory"})
-    DefaultJmsListenerContainerFactory myJmsContainerFactory(ActiveMQConnectionFactory activeMqConnectionFactory, IntegrasjonspunktProperties props) {
+    public DefaultJmsListenerContainerFactory myJmsContainerFactory(ActiveMQConnectionFactory activeMqConnectionFactory, IntegrasjonspunktProperties props) {
         int consumers = Math.max(1, props.getQueue().getConcurrency());
 
         DefaultJmsListenerContainerFactory factory = new DefaultJmsListenerContainerFactory();
