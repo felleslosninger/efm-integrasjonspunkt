@@ -180,10 +180,11 @@ class SvarInnServiceConnectionLeakIT {
     }
 
     @Test
-    void failedDownloadIsRejectedAndMakesReadingFail() throws Exception {
+    void failedDownloadIsRejectedAndFailsTheReaderAlsoWhenTheReaderClosesAfterwards() throws Exception {
         try (InputStream in = client.downloadZipFile(forsendelse("2"), reject)) {
-            // Not the end of the stream, which the reader would take for the whole file
-            assertThatThrownBy(in::readAllBytes).isInstanceOf(IOException.class)
+            // Where the end would have been, so a cut-off file is not taken for a whole one
+            assertThatThrownBy(in::readAllBytes)
+                    .isInstanceOf(IOException.class)
                     .hasCauseInstanceOf(HttpServerErrorException.class);
         }
 
