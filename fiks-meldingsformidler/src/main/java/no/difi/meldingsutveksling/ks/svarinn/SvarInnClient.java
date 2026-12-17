@@ -90,10 +90,14 @@ public class SvarInnClient {
      * that read last is a pool thread that lives on, and when the pool runs out of connections, every request to SvarInn
      * waits for one and fails. A download that fails since the stream was closed is not reported to reject, so the
      * failure that made the caller stop is the one that is reported.
+     * <p>
+     * If the download fails by itself, the failure is given to reject, and reading the stream fails with an IOException
+     * where the end would have been, so a cut-off file is never read as a whole one.
      */
     InputStream downloadZipFile(Forsendelse forsendelse, Reject reject) {
         URI downloadUri = toDownloadUri(forsendelse);
-        // Set when the reader closes before the end: a download that fails after the end was read, failed by itself
+        // The pipe gives a failure to reject before the reader can see the end or the failure, and the download is done
+        // when the reader sees either. So the reader closing can only make a download fail that had not failed already.
         AtomicBoolean closedByReader = new AtomicBoolean();
         Reject rejectUnlessClosedByReader = t -> {
             if (closedByReader.get()) {
@@ -122,31 +126,10 @@ public class SvarInnClient {
                         }), rejectUnlessClosedByReader
         ).outlet();
         return new FilterInputStream(outlet) {
-            // The pipe returns the end when the download has stopped, also when it failed
-            private volatile boolean endReached;
-
-            @Override
-            public int read() throws IOException {
-                return endReachedIfNegative(super.read());
-            }
-
-            @Override
-            public int read(byte[] b, int off, int len) throws IOException {
-                return endReachedIfNegative(super.read(b, off, len));
-            }
-
-            private int endReachedIfNegative(int result) {
-                if (result < 0) {
-                    endReached = true;
-                }
-                return result;
-            }
-
             @Override
             public void close() throws IOException {
-                if (!endReached) {
-                    closedByReader.set(true);
-                }
+                // Before the stream is closed, so the download sees it when closing makes it fail
+                closedByReader.set(true);
                 super.close();
             }
         };
