@@ -28,6 +28,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -249,22 +250,88 @@ class SvarInnServiceConnectionLeakIT {
      */
     private static void respondAndCutOff(ServerSocket server) {
         try (Socket socket = server.accept()) {
-            InputStream in = socket.getInputStream();
-            // Leser forespørselen til tom linje
-            int matched = 0;
-            byte[] endOfHeaders = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
-            while (matched < endOfHeaders.length) {
-                int b = in.read();
-                if (b < 0) {
-                    return;
-                }
-                matched = b == endOfHeaders[matched] ? matched + 1 : (b == endOfHeaders[0] ? 1 : 0);
+            if (readRequest(socket.getInputStream()) == null) {
+                return;
             }
             OutputStream out = socket.getOutputStream();
             out.write(("HTTP/1.1 200 OK\r\nContent-Length: " + (LARGE_FILE.length + 1024) + "\r\n\r\n")
                     .getBytes(StandardCharsets.US_ASCII));
             out.write(LARGE_FILE);
             out.flush();
+        } catch (IOException e) {
+            // Klienten kan lukke før alt er sendt
+        }
+    }
+
+    /**
+     * Leser forespørselen til tom linje og returnerer den. Null hvis tilkoblingen ble lukket før det.
+     */
+    private static String readRequest(InputStream in) throws IOException {
+        StringBuilder request = new StringBuilder();
+        while (request.indexOf("\r\n\r\n") < 0) {
+            int b = in.read();
+            if (b < 0) {
+                return null;
+            }
+            request.append((char) b);
+        }
+        return request.toString();
+    }
+
+    @Test
+    void downloadIsAbortedInsteadOfReadToTheEndWhenTheReaderStops() throws Exception {
+        // Lenger enn testen venter: leses resten av svaret ut, venter nedlastingen til read timeout
+        props.getFiks().getInn().setReadTimeout((int) TIMEOUT.multipliedBy(2).toMillis());
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            // Virtuell, som over
+            AtomicReference<String> request = new AtomicReference<>();
+            Thread serverThread = Thread.ofVirtual().start(() -> respondAndPause(server, request));
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getLocalPort() + "/tjenester/svarinn";
+                props.getFiks().getInn().setBaseUrl(baseUrl);
+                SvarInnClient pausingClient = new SvarInnClient(new Plumber(executor), props, new RestTemplateBuilder());
+                Forsendelse forsendelse = forsendelse("4").setDownloadUrl(baseUrl + "/forsendelse/4");
+
+                try (InputStream in = pausingClient.downloadZipFile(forsendelse, reject)) {
+                    // Som når mottaket feiler etter at nedlastingen har startet
+                    in.readNBytes(1024);
+                }
+
+                // Nedlastingen er ferdig, og tilkoblingen er lukket, ikke gitt tilbake halvlest
+                awaitDownloads();
+                serverThread.join(TIMEOUT.toMillis());
+                assertThat(serverThread.isAlive()).as("the connection is still open").isFalse();
+                // Ellers kan svaret komme komprimert, og det kan ikke avbrytes
+                assertThat(request.get()).containsIgnoringCase("Accept-Encoding: identity\r\n");
+            } finally {
+                serverThread.interrupt();
+            }
+        }
+
+        // Nedlastingen feilet fordi leseren lukket, og det skal ikke skjule feilen som fikk leseren til å stoppe
+        assertThat(rejected).isEmpty();
+    }
+
+    /**
+     * Svarer på én forespørsel med starten av LARGE_FILE, og sender så ikke mer før klienten lukker tilkoblingen.
+     */
+    private static void respondAndPause(ServerSocket server, AtomicReference<String> request) {
+        try (Socket socket = server.accept()) {
+            InputStream in = socket.getInputStream();
+            request.set(readRequest(in));
+            if (request.get() == null) {
+                return;
+            }
+            OutputStream out = socket.getOutputStream();
+            out.write(("HTTP/1.1 200 OK\r\nContent-Length: " + LARGE_FILE.length + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            // Mer enn pipen tar, så nedlastingen står og venter når leseren stopper
+            out.write(LARGE_FILE, 0, 256 * 1024);
+            out.flush();
+            // Til klienten lukker
+            while (in.read() >= 0) {
+                // Klienten sender ikke mer
+            }
         } catch (IOException e) {
             // Klienten kan lukke før alt er sendt
         }
