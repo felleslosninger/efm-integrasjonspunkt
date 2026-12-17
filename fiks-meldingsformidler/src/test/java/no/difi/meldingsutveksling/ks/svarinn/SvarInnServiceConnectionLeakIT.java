@@ -204,7 +204,8 @@ class SvarInnServiceConnectionLeakIT {
 
     @Test
     void downloadThatFailsAfterTheDecryptedFileEndedMakesReadingTheAttachmentsFail() throws Exception {
-        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryptionThatEndsEarly(invocation.getArgument(0)));
+        when(decryptor.decrypt(any())).thenAnswer(invocation ->
+                decryptionThatEndsEarly(invocation.getArgument(0), 16));
 
         // WireMock retter Content-Length, så her svarer en egen server som lover flere byte enn den sender. Nedlastingen
         // feiler da på slutten, etter at dekrypteringen er ferdig
@@ -269,15 +270,48 @@ class SvarInnServiceConnectionLeakIT {
         }
     }
 
+    @Test
+    void attachmentsAreReadWhenNoMoreThanTheLimitIsLeftAfterTheEncryptedContent() throws Exception {
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryptionThatEndsEarly(invocation.getArgument(0),
+                SvarInnService.MAX_BYTES_AFTER_ENCRYPTED_CONTENT));
+
+        assertTimeoutPreemptively(TIMEOUT, () -> {
+            try (Stream<Document> attachments = service.getAttachments(forsendelse("1"), reject)) {
+                assertThat(attachments).extracting(Document::getFilename).containsExactly("arkivmelding.xml");
+            }
+        });
+
+        awaitDownloads();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void tooMuchAfterTheEncryptedContentMakesReadingTheAttachmentsFail() throws Exception {
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryptionThatEndsEarly(invocation.getArgument(0),
+                1024 * 1024));
+
+        assertTimeoutPreemptively(TIMEOUT, () -> {
+            try (Stream<Document> attachments = service.getAttachments(forsendelse("1"), reject)) {
+                // Mer enn grensen etter det krypterte innholdet leses ikke, og mottaket feiler
+                assertThatThrownBy(() -> attachments.forEach(attachment -> {
+                })).isInstanceOf(IOException.class).hasMessageContaining("after the encrypted content");
+            }
+        });
+
+        // Nedlastingen står og venter på en leser til den lukkes, og feiler da. Det skal ikke skjule feilen over
+        awaitDownloads();
+        assertThat(rejected).isEmpty();
+    }
+
     /**
-     * Som DecryptCMSDocument når den krypterte filen har mer etter innholdet: leser starten av filen, og gir en hel
-     * zip-fil uten å lese resten.
+     * Som DecryptCMSDocument når den krypterte filen har mer etter innholdet: leser LARGE_FILE unntatt de siste
+     * bytesLeft bytene, og gir en hel zip-fil uten å lese resten.
      */
-    private static Resource decryptionThatEndsEarly(Resource encrypted) {
+    private static Resource decryptionThatEndsEarly(Resource encrypted, int bytesLeft) {
         return new AbstractResource() {
             @Override
             public InputStream getInputStream() throws IOException {
-                encrypted.getInputStream().readNBytes(1024);
+                encrypted.getInputStream().readNBytes(LARGE_FILE.length - bytesLeft);
                 ByteArrayOutputStream zip = new ByteArrayOutputStream();
                 try (ZipOutputStream out = new ZipOutputStream(zip)) {
                     out.putNextEntry(new ZipEntry("arkivmelding.xml"));
