@@ -210,27 +210,37 @@ class SvarInnServiceConnectionLeakIT {
         // feiler da på slutten, etter at dekrypteringen er ferdig
         // Samme adresse som i URL-en, også når Java foretrekker IPv6
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
-            Thread serverThread = Thread.ofPlatform().start(() -> respondAndCutOff(server));
-            String baseUrl = "http://127.0.0.1:" + server.getLocalPort() + "/tjenester/svarinn";
-            props.getFiks().getInn().setBaseUrl(baseUrl);
-            SvarInnService cutOffService = new SvarInnService(new SvarInnClient(new Plumber(executor), props,
-                    new RestTemplateBuilder()), decryptor, props);
-            Forsendelse forsendelse = forsendelse("3").setDownloadUrl(baseUrl + "/forsendelse/3");
-
-            assertTimeoutPreemptively(TIMEOUT, () -> {
-                try (Stream<Document> attachments = cutOffService.getAttachments(forsendelse, reject)) {
-                    // Uten å lese nedlastingen til slutten ble vedleggene lest som hele, og feilen ble skjult da de
-                    // ble lukket
-                    assertThatThrownBy(() -> attachments.forEach(attachment -> {
-                    })).isInstanceOf(IOException.class).hasMessageContaining("downloading zip file");
-                }
-            });
-            serverThread.join(TIMEOUT.toMillis());
-            assertThat(serverThread.isAlive()).isFalse();
+            // En virtuell tråd: den holder ikke JVM-en i live, og avbrytes den mens den venter på socketen, lukkes
+            // socketen
+            Thread serverThread = Thread.ofVirtual().start(() -> respondAndCutOff(server));
+            try {
+                runAgainstCutOffServer(server, serverThread);
+            } finally {
+                serverThread.interrupt();
+            }
         }
 
         awaitDownloads();
         assertThat(rejected).singleElement().isInstanceOf(ResourceAccessException.class);
+    }
+
+    private void runAgainstCutOffServer(ServerSocket server, Thread serverThread) throws InterruptedException {
+        String baseUrl = "http://127.0.0.1:" + server.getLocalPort() + "/tjenester/svarinn";
+        props.getFiks().getInn().setBaseUrl(baseUrl);
+        SvarInnService cutOffService = new SvarInnService(new SvarInnClient(new Plumber(executor), props,
+                new RestTemplateBuilder()), decryptor, props);
+        Forsendelse forsendelse = forsendelse("3").setDownloadUrl(baseUrl + "/forsendelse/3");
+
+        assertTimeoutPreemptively(TIMEOUT, () -> {
+            try (Stream<Document> attachments = cutOffService.getAttachments(forsendelse, reject)) {
+                // Uten å lese nedlastingen til slutten ble vedleggene lest som hele, og feilen ble skjult da de
+                // ble lukket
+                assertThatThrownBy(() -> attachments.forEach(attachment -> {
+                })).isInstanceOf(IOException.class).hasMessageContaining("downloading zip file");
+            }
+        });
+        serverThread.join(TIMEOUT.toMillis());
+        assertThat(serverThread.isAlive()).isFalse();
     }
 
     /**
