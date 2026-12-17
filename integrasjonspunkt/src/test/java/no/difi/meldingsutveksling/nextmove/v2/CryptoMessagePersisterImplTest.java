@@ -61,7 +61,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The ASiC given to write may be streamed while it is created, as the encrypted ASiC from Fiks SvarInn is. The thread
+ * The ASiC given to write may be streamed while it is created, by a {@link PipeResource}. The thread
  * writing it waits for a reader when it has written more than the pipe holds, so it must be read to the end also when
  * encrypting it fails, or cannot be started, before it is read. It is read to the end and not just closed, since the
  * thread writing it would then reject "Pipe closed" to the caller's promise before the failure of encrypting it.
@@ -79,7 +79,7 @@ class CryptoMessagePersisterImplTest {
     private static X509Certificate certificate;
 
     /**
-     * Runs the thread writing the ASiC, as SvarInn's threads do, with a reject of its own: the caller's
+     * Runs the thread writing the ASiC, with a reject of its own, as the caller's promise would have
      */
     private final ExecutorService asicExecutor = Executors.newCachedThreadPool();
     /**
@@ -208,7 +208,7 @@ class CryptoMessagePersisterImplTest {
     @Test
     void aFailureWritingTheAsicReachesTheReaderAsAnIOExceptionAndIsRejectedFirst() throws Exception {
         when(keystoreHelper.getX509Certificate()).thenReturn(certificate);
-        IOException brokenDownload = new IOException("Download from SvarInn broken");
+        IOException brokenDownload = new IOException("Download broken");
 
         PromiseRuntimeException thrown = catchThrowableOfType(PromiseRuntimeException.class, () ->
             persister(new Plumber(new TaskExecutorAdapter(persisterExecutor)))
@@ -235,7 +235,7 @@ class CryptoMessagePersisterImplTest {
     }
 
     /**
-     * Written in another thread while it is read, as the encrypted ASiC from SvarInn is
+     * Written in another thread while it is read, as by a PipeResource
      */
     private Resource streamedAsic(byte[] asic, IOException failureAtTheEnd) {
         Plumber asicPlumber = new Plumber(new TaskExecutorAdapter(asicExecutor));

@@ -48,8 +48,8 @@ public class CryptoMessagePersisterImpl implements CryptoMessagePersister {
     /**
      * Encrypts the input in another thread while the delegate stores it.
      * <p>
-     * The input may be written by another thread while it is read, as the encrypted ASiC from Fiks SvarInn is. That
-     * thread waits for a reader when it has written more than the pipe holds, so the input is read to the end also when
+     * The input may be written by another thread while it is read, as a {@link no.difi.move.common.io.pipe.PipeResource}
+     * is. No caller gives one today (uploaded files are read from the request), but nothing stops one. That thread waits for a reader when it has written more than the pipe holds, so the input is read to the end also when
      * encrypting fails, cannot be started, or stops since storing failed. It is read to the end and not just closed,
      * since that thread would then fail with "Pipe closed" and give it to the reject of its own promise, which may be
      * the caller's, before the failure here has reached it. A failure in that thread still makes reading the input
