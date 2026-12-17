@@ -208,7 +208,8 @@ class SvarInnServiceConnectionLeakIT {
 
         // WireMock retter Content-Length, så her svarer en egen server som lover flere byte enn den sender. Nedlastingen
         // feiler da på slutten, etter at dekrypteringen er ferdig
-        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+        // Samme adresse som i URL-en, også når Java foretrekker IPv6
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             Thread serverThread = Thread.ofPlatform().start(() -> respondAndCutOff(server));
             String baseUrl = "http://127.0.0.1:" + server.getLocalPort() + "/tjenester/svarinn";
             props.getFiks().getInn().setBaseUrl(baseUrl);
