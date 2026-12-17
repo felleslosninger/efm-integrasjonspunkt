@@ -2,7 +2,7 @@ package no.difi.meldingsutveksling.ks.svarinn;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
-import no.difi.meldingsutveksling.pipe.StrictPlumber;
+import no.difi.move.common.io.pipe.Plumber;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -44,7 +44,7 @@ class SvarInnClientRedirectIT {
                 .setPassword("svarinn-password")
                 .setConnectTimeout(5000)
                 .setReadTimeout(5000);
-        client = new SvarInnClient(new StrictPlumber(new SimpleAsyncTaskExecutor()), props, new RestTemplateBuilder().redirects(HttpRedirects.FOLLOW));
+        client = new SvarInnClient(new Plumber(new SimpleAsyncTaskExecutor()), props, new RestTemplateBuilder().redirects(HttpRedirects.FOLLOW));
     }
 
     private Forsendelse forsendelse(String id) {

@@ -4,7 +4,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
-import no.difi.meldingsutveksling.pipe.StrictPlumber;
+import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.AutoCloseInputStream;
@@ -20,6 +20,7 @@ import org.springframework.web.client.RestTemplate;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PipedInputStream;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.time.Duration;
@@ -36,13 +37,13 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 @Slf4j
 public class SvarInnClient {
 
-    private final StrictPlumber plumber;
+    private final Plumber plumber;
     private final IntegrasjonspunktProperties props;
 
     @Getter private final String rootUri;
     @Getter private final RestTemplate restTemplate;
 
-    public SvarInnClient(StrictPlumber plumber, IntegrasjonspunktProperties props, RestTemplateBuilder restTemplateBuilder) {
+    public SvarInnClient(Plumber plumber, IntegrasjonspunktProperties props, RestTemplateBuilder restTemplateBuilder) {
         this.plumber = plumber;
         this.props = props;
         this.rootUri = props.getFiks().getInn().getBaseUrl();
@@ -90,9 +91,8 @@ public class SvarInnClient {
      * waits for one and fails. A download that fails since the stream was closed is not reported to reject, so the
      * failure that made the caller stop is the one that is reported.
      * <p>
-     * If the download fails by itself, for instance when the connection is lost, the failure is given to reject, and
-     * reading the stream fails with an IOException where the end would have been, so a cut-off file is never read as a
-     * whole one, see {@link StrictPlumber}.
+     * If the download fails by itself, the failure is given to reject, and reading the stream fails with an IOException
+     * where the end would have been, so a cut-off file is never read as a whole one.
      */
     InputStream downloadZipFile(Forsendelse forsendelse, Reject reject) {
         URI downloadUri = toDownloadUri(forsendelse);
@@ -106,7 +106,7 @@ public class SvarInnClient {
                 reject.reject(t);
             }
         };
-        InputStream download = plumber.pipe("downloading zip file", inlet ->
+        PipedInputStream outlet = plumber.pipe("downloading zip file", inlet ->
                 restTemplate.execute(downloadUri,
                         HttpMethod.GET,
                         request -> {
@@ -124,8 +124,8 @@ public class SvarInnClient {
                             log.info("File for forsendelse {} was downloaded ({} bytes)", forsendelse.getId(), bytes);
                             return null;
                         }), rejectUnlessClosedByReader
-        );
-        return new FilterInputStream(download) {
+        ).outlet();
+        return new FilterInputStream(outlet) {
             @Override
             public void close() throws IOException {
                 // Before the stream is closed, so the download sees it when closing makes it fail

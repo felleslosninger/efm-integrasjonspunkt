@@ -48,7 +48,7 @@ public class SvarInnService {
         InputStream encrypted = svarInnClient.downloadZipFile(forsendelse, reject);
         try {
             Resource decrypted = decryptor.decrypt(new InputStreamResource(encrypted));
-            return unzip(forsendelse, decrypted).onClose(() -> closeDownload(forsendelse, encrypted));
+            return unzip(forsendelse, decrypted, encrypted).onClose(() -> closeDownload(forsendelse, encrypted));
         } catch (Throwable t) {
             closeDownload(forsendelse, encrypted);
             throw t;
@@ -63,9 +63,9 @@ public class SvarInnService {
         }
     }
 
-    private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted) {
+    private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted, InputStream download) {
         try {
-            Iterator<Document> sourceIterator = getDocumentIterator(forsendelse, decrypted.getInputStream());
+            Iterator<Document> sourceIterator = getDocumentIterator(forsendelse, decrypted.getInputStream(), download);
             Iterable<Document> iterable = () -> sourceIterator;
             return StreamSupport.stream(iterable.spliterator(), false);
         } catch (IOException e) {
@@ -74,7 +74,7 @@ public class SvarInnService {
     }
 
     @NonNull
-    private Iterator<Document> getDocumentIterator(Forsendelse forsendelse, InputStream inputStream) {
+    private Iterator<Document> getDocumentIterator(Forsendelse forsendelse, InputStream inputStream, InputStream download) {
         Map<String, String> mimeTypeMap = forsendelse.getFilmetadata()
                 .stream()
                 .collect(Collectors.toMap(Forsendelse.Filmetadata::getFilnavn, Forsendelse.Filmetadata::getMimetype));
@@ -94,9 +94,15 @@ public class SvarInnService {
                 if (entry == null && !drained) {
                     // getNextEntry also returns null when the file ends where an entry should start, as when it is cut
                     // off between entries, and the decryption then ends with an EOFException that getNextEntry swallows.
-                    // Reading the rest of the decrypted file makes that fail, and reads the download to its end
-                    drained = true;
+                    // Reading the rest of the decrypted file makes that fail.
                     inputStream.transferTo(OutputStream.nullOutputStream());
+                    // The decryption can end before the download does, and the download is closed when the attachments
+                    // are, which hides a failure after that. Reading the download to its end makes such a failure fail
+                    // this, also when only bytes after the encrypted content are lost: the file is then retried, though
+                    // it may be whole. Nothing else reads the download any more.
+                    download.transferTo(OutputStream.nullOutputStream());
+                    // Only when both were read to the end, so a failure there is never followed by a clean end
+                    drained = true;
                 }
 
                 return entry != null;

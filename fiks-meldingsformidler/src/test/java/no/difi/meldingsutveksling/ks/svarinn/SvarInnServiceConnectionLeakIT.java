@@ -2,8 +2,8 @@ package no.difi.meldingsutveksling.ks.svarinn;
 
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
-import no.difi.meldingsutveksling.pipe.StrictPlumber;
 import no.difi.move.common.dokumentpakking.domain.Document;
+import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -13,14 +13,24 @@ import org.springframework.core.io.AbstractResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
@@ -59,13 +69,14 @@ class SvarInnServiceConnectionLeakIT {
     private final Queue<Throwable> rejected = new ConcurrentLinkedQueue<>();
     private final Reject reject = rejected::add;
 
+    private final IntegrasjonspunktProperties props = new IntegrasjonspunktProperties();
+    private final SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor();
     private SvarInnClient client;
     private SvarInnFileDecryptor decryptor;
     private SvarInnService service;
 
     @BeforeEach
     void setUp() {
-        IntegrasjonspunktProperties props = new IntegrasjonspunktProperties();
         props.getFiks().getInn()
                 .setBaseUrl(svarInn.baseUrl() + "/tjenester/svarinn")
                 .setUsername("svarinn-user")
@@ -73,13 +84,12 @@ class SvarInnServiceConnectionLeakIT {
                 .setOrgnr(ORGNR)
                 .setConnectTimeout(5000)
                 .setReadTimeout(5000);
-        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor();
         executor.setThreadFactory(runnable -> {
             Thread thread = new Thread(runnable);
             downloadThreads.add(thread);
             return thread;
         });
-        client = new SvarInnClient(new StrictPlumber(executor), props, new RestTemplateBuilder());
+        client = new SvarInnClient(new Plumber(executor), props, new RestTemplateBuilder());
         decryptor = mock(SvarInnFileDecryptor.class);
         service = new SvarInnService(client, decryptor, props);
 
@@ -189,7 +199,87 @@ class SvarInnServiceConnectionLeakIT {
         }
 
         awaitDownloads();
-        // Rejected also when the reader closes after the failure
         assertThat(rejected).singleElement().isInstanceOf(HttpServerErrorException.class);
+    }
+
+    @Test
+    void downloadThatFailsAfterTheDecryptedFileEndedMakesReadingTheAttachmentsFail() throws Exception {
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryptionThatEndsEarly(invocation.getArgument(0)));
+
+        // WireMock retter Content-Length, så her svarer en egen server som lover flere byte enn den sender. Nedlastingen
+        // feiler da på slutten, etter at dekrypteringen er ferdig
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread serverThread = Thread.ofPlatform().start(() -> respondAndCutOff(server));
+            String baseUrl = "http://127.0.0.1:" + server.getLocalPort() + "/tjenester/svarinn";
+            props.getFiks().getInn().setBaseUrl(baseUrl);
+            SvarInnService cutOffService = new SvarInnService(new SvarInnClient(new Plumber(executor), props,
+                    new RestTemplateBuilder()), decryptor, props);
+            Forsendelse forsendelse = forsendelse("3").setDownloadUrl(baseUrl + "/forsendelse/3");
+
+            assertTimeoutPreemptively(TIMEOUT, () -> {
+                try (Stream<Document> attachments = cutOffService.getAttachments(forsendelse, reject)) {
+                    // Uten å lese nedlastingen til slutten ble vedleggene lest som hele, og feilen ble skjult da de
+                    // ble lukket
+                    assertThatThrownBy(() -> attachments.forEach(attachment -> {
+                    })).isInstanceOf(IOException.class).hasMessageContaining("downloading zip file");
+                }
+            });
+            serverThread.join(TIMEOUT.toMillis());
+            assertThat(serverThread.isAlive()).isFalse();
+        }
+
+        awaitDownloads();
+        assertThat(rejected).singleElement().isInstanceOf(ResourceAccessException.class);
+    }
+
+    /**
+     * Svarer på én forespørsel med LARGE_FILE, men lover 1024 byte mer, og lukker så tilkoblingen.
+     */
+    private static void respondAndCutOff(ServerSocket server) {
+        try (Socket socket = server.accept()) {
+            InputStream in = socket.getInputStream();
+            // Leser forespørselen til tom linje
+            int matched = 0;
+            byte[] endOfHeaders = "\r\n\r\n".getBytes(StandardCharsets.US_ASCII);
+            while (matched < endOfHeaders.length) {
+                int b = in.read();
+                if (b < 0) {
+                    return;
+                }
+                matched = b == endOfHeaders[matched] ? matched + 1 : (b == endOfHeaders[0] ? 1 : 0);
+            }
+            OutputStream out = socket.getOutputStream();
+            out.write(("HTTP/1.1 200 OK\r\nContent-Length: " + (LARGE_FILE.length + 1024) + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            out.write(LARGE_FILE);
+            out.flush();
+        } catch (IOException e) {
+            // Klienten kan lukke før alt er sendt
+        }
+    }
+
+    /**
+     * Som DecryptCMSDocument når den krypterte filen har mer etter innholdet: leser starten av filen, og gir en hel
+     * zip-fil uten å lese resten.
+     */
+    private static Resource decryptionThatEndsEarly(Resource encrypted) {
+        return new AbstractResource() {
+            @Override
+            public InputStream getInputStream() throws IOException {
+                encrypted.getInputStream().readNBytes(1024);
+                ByteArrayOutputStream zip = new ByteArrayOutputStream();
+                try (ZipOutputStream out = new ZipOutputStream(zip)) {
+                    out.putNextEntry(new ZipEntry("arkivmelding.xml"));
+                    out.write("<arkivmelding/>".getBytes(StandardCharsets.UTF_8));
+                    out.closeEntry();
+                }
+                return new ByteArrayInputStream(zip.toByteArray());
+            }
+
+            @Override
+            public String getDescription() {
+                return "decryption that ends early";
+            }
+        };
     }
 }

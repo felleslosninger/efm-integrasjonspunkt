@@ -2,7 +2,6 @@ package no.difi.meldingsutveksling.nextmove;
 
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageService;
-import no.difi.meldingsutveksling.pipe.StrictPlumber;
 import no.difi.meldingsutveksling.services.Adresseregister;
 import no.difi.move.common.cert.KeystoreHelper;
 import no.difi.move.common.config.KeystoreProperties;
@@ -13,6 +12,7 @@ import no.difi.move.common.dokumentpakking.CreateCMSEncryptedAsice;
 import no.difi.move.common.dokumentpakking.DecryptCMSDocument;
 import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.move.common.io.pipe.Plumber;
+import no.difi.move.common.io.pipe.PromiseMaker;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,13 +55,14 @@ class AsicHandlerImplTest {
 
     @BeforeEach
     void setUp() {
-        SimpleAsyncTaskExecutor executor = new SimpleAsyncTaskExecutor();
-        Plumber plumber = new Plumber(executor);
+        Plumber plumber = new Plumber(new SimpleAsyncTaskExecutor());
+        // The PromiseMaker is only used when the asic is written to a given resource, not when it is returned
+        CreateCMSEncryptedAsice createCMSEncryptedAsice = new CreateCMSEncryptedAsice(mock(PromiseMaker.class),
+            new CreateAsice(plumber), new CreateCMSDocument(plumber));
         // No manifest: CreateAsice leaves it out
         ManifestFactory manifestFactory = mock(ManifestFactory.class);
-        asicHandler = new AsicHandlerImpl(keystoreHelper, mock(Adresseregister.class), mock(CreateCMSEncryptedAsice.class),
-            manifestFactory, mock(NextMoveMessageService.class), new CreateAsice(plumber), new CreateCMSDocument(plumber),
-            new StrictPlumber(executor));
+        asicHandler = new AsicHandlerImpl(keystoreHelper, mock(Adresseregister.class), createCMSEncryptedAsice,
+            manifestFactory, mock(NextMoveMessageService.class));
         when(message.getServiceIdentifier()).thenReturn(ServiceIdentifier.DPF);
     }
 
