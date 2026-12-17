@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.client.ExpectedCount.between;
 import static org.springframework.test.web.client.ExpectedCount.manyTimes;
 import static org.springframework.test.web.client.ExpectedCount.once;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
@@ -149,11 +150,11 @@ public class MockServerRestSteps {
     }
 
     /**
-     * Expects any number of requests, and counts them so a later step can check how many there were.
+     * Expects any number of requests, also none, and counts them so a later step can check how many there were.
      */
     void countRequests(String method, String url, int statusCode, AtomicInteger count) {
         getServer(url)
-                .expect(manyTimes(), requestTo(url))
+                .expect(between(0, Integer.MAX_VALUE), requestTo(url))
                 .andExpect(method(HttpMethod.valueOf(method)))
                 .andExpect(request -> count.incrementAndGet())
                 .andRespond(withStatus(HttpStatus.valueOf(statusCode)));
