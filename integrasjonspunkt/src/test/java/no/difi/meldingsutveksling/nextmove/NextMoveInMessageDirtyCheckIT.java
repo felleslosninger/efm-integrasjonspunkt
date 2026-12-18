@@ -1,0 +1,135 @@
+package no.difi.meldingsutveksling.nextmove;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
+import no.difi.meldingsutveksling.nextmove.v2.JacksonTestConfig;
+import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageInRepository;
+import org.hibernate.Session;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.OffsetDateTime;
+import java.util.stream.Stream;
+
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.ARKIVMELDING_SBD;
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.DIGITAL_DPV_SBD;
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.DPI_DIGITAL_SBD;
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.DPI_PRINT_SBD;
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.INNSYNSKRAV_SBD;
+import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.PUBLISERING_SBD;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED;
+
+/**
+ * Reading a NextMoveInMessage in a read-write transaction must not write it back on commit.
+ * <p>
+ * It did: Hibernate saw the sbd column as changed on every read, because the business messages in
+ * {@code StandardBusinessDocument.any} have no equals. Then GET /api/messages/in updated every message it listed,
+ * which failed with ObjectOptimisticLockingFailureException when a message was deleted meanwhile, and put back
+ * lock_timeout = null when a message was peeked meanwhile.
+ */
+@ResourceLock("nextmove-jackson-datajpatest")
+@DataJpaTest
+@Transactional(propagation = NOT_SUPPORTED) // transactions are handled by the test
+@ActiveProfiles("test")
+@Import({JacksonTestConfig.class})
+class NextMoveInMessageDirtyCheckIT {
+
+    @Autowired
+    private NextMoveMessageInRepository repo;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
+    @PersistenceContext
+    private EntityManager em;
+
+    @AfterEach
+    void cleanup() {
+        repo.deleteAll();
+    }
+
+    static Stream<Arguments> sbds() {
+        return Stream.of(
+            Arguments.of(ARKIVMELDING_SBD),
+            Arguments.of(DPI_DIGITAL_SBD),
+            Arguments.of(DIGITAL_DPV_SBD),
+            Arguments.of(DPI_PRINT_SBD),
+            Arguments.of(INNSYNSKRAV_SBD),
+            Arguments.of(PUBLISERING_SBD));
+    }
+
+    @ParameterizedTest
+    @MethodSource("sbds")
+    void readMessage_isNotDirty(StandardBusinessDocument sbd) {
+        repo.save(NextMoveInMessage.of(sbd, ServiceIdentifier.DPO));
+
+        boolean dirty = readWrite().execute(status -> {
+            assertThat(repo.findByMessageId(sbd.getMessageId())).isPresent();
+            return em.unwrap(Session.class).isDirty();
+        });
+
+        assertThat(dirty).isFalse();
+    }
+
+    @Test
+    void changeInsideBusinessMessage_isSaved() {
+        Long id = repo.save(NextMoveInMessage.of(ARKIVMELDING_SBD, ServiceIdentifier.DPO)).getId();
+
+        readWrite().executeWithoutResult(status -> repo.findById(id).orElseThrow()
+            .getBusinessMessage(ArkivmeldingMessage.class).orElseThrow()
+            .setHoveddokument("changed.txt"));
+
+        assertThat(repo.findById(id).orElseThrow().getBusinessMessage(ArkivmeldingMessage.class))
+            .hasValueSatisfying(message -> assertThat(message.getHoveddokument()).isEqualTo("changed.txt"));
+    }
+
+    @Test
+    void readMessage_thenDeletedByOtherTransaction_commits() {
+        Long id = repo.save(NextMoveInMessage.of(ARKIVMELDING_SBD, ServiceIdentifier.DPO)).getId();
+
+        assertThatCode(() -> readWrite().executeWithoutResult(status -> {
+            assertThat(repo.findById(id)).isPresent();
+            requiresNew().executeWithoutResult(inner -> repo.deleteById(id));
+        })).doesNotThrowAnyException();
+
+        assertThat(repo.findById(id)).isEmpty();
+    }
+
+    @Test
+    void readMessage_thenLockedByOtherTransaction_keepsLock() {
+        Long id = repo.save(NextMoveInMessage.of(ARKIVMELDING_SBD, ServiceIdentifier.DPO)).getId();
+
+        readWrite().executeWithoutResult(status -> {
+            assertThat(repo.findById(id)).isPresent();
+            requiresNew().executeWithoutResult(inner ->
+                assertThat(repo.lock(id, OffsetDateTime.now().plusMinutes(10))).isPresent());
+        });
+
+        assertThat(repo.findById(id)).hasValueSatisfying(message ->
+            assertThat(message.getLockTimeout()).as("lock set by peek").isNotNull());
+    }
+
+    private TransactionTemplate readWrite() {
+        return new TransactionTemplate(transactionManager);
+    }
+
+    private TransactionTemplate requiresNew() {
+        TransactionTemplate template = new TransactionTemplate(transactionManager);
+        template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return template;
+    }
+}

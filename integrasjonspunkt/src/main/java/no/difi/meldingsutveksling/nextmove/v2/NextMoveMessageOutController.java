@@ -96,7 +96,7 @@ public class NextMoveMessageOutController {
     }
 
     @GetMapping
-    @Transactional
+    @Transactional(readOnly = true)
     public Page<StandardBusinessDocument> getMessages(@QuerydslPredicate(root = NextMoveOutMessage.class) Predicate predicate,
                                                       @PageableDefault Pageable pageable) {
         return messageService.findMessages(predicate, pageable)
@@ -104,7 +104,7 @@ public class NextMoveMessageOutController {
     }
 
     @GetMapping("/{messageId}")
-    @Transactional
+    @Transactional(readOnly = true)
     public StandardBusinessDocument getMessage(@PathVariable String messageId) {
         MDC.put(NextMoveConsts.CORRELATION_ID, messageId);
         return messageService.getMessage(messageId).getSbd();
