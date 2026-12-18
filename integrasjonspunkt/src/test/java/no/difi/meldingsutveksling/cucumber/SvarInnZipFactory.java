@@ -41,6 +41,9 @@ public class SvarInnZipFactory {
                 ResourceUtils.copy(file.getResource(), out);
                 out.closeEntry();
             }
+            if (message.getZipComment() != null) {
+                out.setComment(message.getZipComment());
+            }
         }
 
         return new ByteArrayResource(resource.toByteArray());
