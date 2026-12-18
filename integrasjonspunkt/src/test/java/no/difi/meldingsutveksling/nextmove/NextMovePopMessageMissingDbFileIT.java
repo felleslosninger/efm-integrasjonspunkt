@@ -20,6 +20,7 @@ import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import no.difi.move.common.cert.KeystoreHelper;
 import no.difi.move.common.dokumentpakking.CreateCMSDocument;
 import no.difi.move.common.dokumentpakking.DecryptCMSDocument;
+import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.PromiseMaker;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -139,7 +140,7 @@ class NextMovePopMessageMissingDbFileIT {
         CryptoMessagePersister cryptoMessagePersister(MessagePersister dbMessagePersister) {
             return new CryptoMessagePersisterImpl(dbMessagePersister, mock(KeystoreHelper.class),
                 new IntegrasjonspunktProperties(), mock(CreateCMSDocument.class), mock(DecryptCMSDocument.class),
-                mock(PromiseMaker.class), () -> null);
+                mock(PromiseMaker.class), () -> null, mock(Plumber.class));
         }
 
         @Bean
