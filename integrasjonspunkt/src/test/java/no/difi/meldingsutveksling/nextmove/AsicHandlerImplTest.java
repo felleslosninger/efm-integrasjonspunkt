@@ -14,14 +14,15 @@ import no.difi.move.common.dokumentpakking.domain.Document;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.PromiseMaker;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.core.task.SimpleAsyncTaskExecutor;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -30,6 +31,8 @@ import java.io.SequenceInputStream;
 import java.security.Security;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Stream;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -38,10 +41,14 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+// Reading a pipe can wait forever when something is wrong
+@Timeout(value = 60, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
 class AsicHandlerImplTest {
 
     private final KeystoreHelper keystoreHelper = new KeystoreHelper(keystoreProperties());
     private final List<Throwable> rejected = new CopyOnWriteArrayList<>();
+    // The threads that write the pipes, interrupted after each test so a stalled one does not live on
+    private final ExecutorService executor = Executors.newCachedThreadPool();
     private final NextMoveMessage message = mock(NextMoveMessage.class);
     private AsicHandlerImpl asicHandler;
 
@@ -55,7 +62,7 @@ class AsicHandlerImplTest {
 
     @BeforeEach
     void setUp() {
-        Plumber plumber = new Plumber(new SimpleAsyncTaskExecutor());
+        Plumber plumber = new Plumber(executor::execute);
         // The PromiseMaker is only used when the asic is written to a given resource, not when it is returned
         CreateCMSEncryptedAsice createCMSEncryptedAsice = new CreateCMSEncryptedAsice(mock(PromiseMaker.class),
             new CreateAsice(plumber), new CreateCMSDocument(plumber));
@@ -64,6 +71,11 @@ class AsicHandlerImplTest {
         asicHandler = new AsicHandlerImpl(keystoreHelper, mock(Adresseregister.class), createCMSEncryptedAsice,
             manifestFactory, mock(NextMoveMessageService.class));
         when(message.getServiceIdentifier()).thenReturn(ServiceIdentifier.DPF);
+    }
+
+    @AfterEach
+    void shutdown() {
+        executor.shutdownNow();
     }
 
     @Test
