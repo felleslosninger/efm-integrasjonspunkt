@@ -93,12 +93,14 @@ public class SvarInnService {
         byte[] buffer = new byte[8192];
         long read = 0;
         int n;
-        while ((n = decrypted.read(buffer)) >= 0) {
+        // No more than one byte past the limit, which is enough to know it is passed
+        while (read <= MAX_BYTES_AFTER_LAST_FILE
+                && (n = decrypted.read(buffer, 0, (int) Math.min(buffer.length, MAX_BYTES_AFTER_LAST_FILE + 1L - read))) >= 0) {
             read += n;
-            if (read > MAX_BYTES_AFTER_LAST_FILE) {
-                throw new IOException("More than %d bytes after the last file in the zip file of forsendelse with id=%s"
-                        .formatted(MAX_BYTES_AFTER_LAST_FILE, forsendelse.getId()));
-            }
+        }
+        if (read > MAX_BYTES_AFTER_LAST_FILE) {
+            throw new IOException("More than %d bytes after the last file in the zip file of forsendelse with id=%s"
+                    .formatted(MAX_BYTES_AFTER_LAST_FILE, forsendelse.getId()));
         }
     }
 
