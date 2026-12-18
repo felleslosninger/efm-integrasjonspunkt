@@ -26,15 +26,18 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.core.task.TaskRejectedException;
 import org.springframework.core.task.support.TaskExecutorAdapter;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
 import java.security.KeyPair;
@@ -57,6 +60,7 @@ import static no.difi.meldingsutveksling.NextMoveConsts.ASIC_FILE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -223,6 +227,53 @@ class CryptoMessagePersisterImplTest {
         assertThat(delegate.stored.get()).isNull();
     }
 
+    /**
+     * The promise's thread starts, but fails before it opens the input, so this thread must read it to the end
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theThreadWritingTheAsicIsNotLeftWaitingWhenTheTransactionCannotBeStarted() throws Exception {
+        when(keystoreHelper.getX509Certificate()).thenReturn(certificate);
+        CannotCreateTransactionException databaseDown = new CannotCreateTransactionException("Database down");
+        TransactionTemplate failingTransactions = mock(TransactionTemplate.class);
+        when(failingTransactions.execute(any())).thenThrow(databaseDown);
+        ObjectProvider<TransactionTemplate> transactions = mock(ObjectProvider.class);
+        when(transactions.getIfAvailable()).thenReturn(failingTransactions);
+        Plumber plumber = new Plumber(new TaskExecutorAdapter(persisterExecutor));
+
+        PromiseRuntimeException thrown = catchThrowableOfType(PromiseRuntimeException.class, () ->
+            persister(plumber, new PromiseMaker(new TaskExecutorAdapter(persisterExecutor), transactions))
+                .write(MESSAGE_ID, ASIC_FILE, streamedAsic(randomBytes(MORE_THAN_A_PIPE_HOLDS), null)));
+
+        assertThat(thrown).hasCause(databaseDown);
+        assertThreadsHaveFinished();
+        assertThat(rejectedByAsicWriter).isEmpty();
+        assertThat(delegate.stored.get()).isNull();
+    }
+
+    /**
+     * As NextMoveMessageService does with an uploaded file: the caller closes the input as soon as write returns or
+     * throws. The thread encrypting reads it to the end when storing fails, and must be done before write throws.
+     */
+    @Test
+    void theInputIsReadToTheEndBeforeWriteThrowsWhenStoringFails() throws Exception {
+        when(keystoreHelper.getX509Certificate()).thenReturn(certificate);
+        IOException diskFull = new IOException("Disk full");
+        delegate.failAfterReading(1024, diskFull);
+        SlowInput upload = new SlowInput(randomBytes(MORE_THAN_A_PIPE_HOLDS));
+
+        PromiseRuntimeException thrown;
+        try (upload) {
+            thrown = catchThrowableOfType(PromiseRuntimeException.class, () ->
+                persister(new Plumber(new TaskExecutorAdapter(persisterExecutor)))
+                    .write(MESSAGE_ID, "upload.pdf", new InputStreamResource(upload, "upload.pdf")));
+            assertThat(upload.read).as("Bytes read when write threw").isEqualTo(MORE_THAN_A_PIPE_HOLDS);
+        }
+
+        assertThat(Throwables.getCausalChain(thrown)).contains(diskFull);
+        assertThreadsHaveFinished();
+    }
+
     private CryptoMessagePersisterImpl persister(Plumber plumber) {
         return persister(plumber, new TaskExecutorAdapter(persisterExecutor));
     }
@@ -230,8 +281,48 @@ class CryptoMessagePersisterImplTest {
     @SuppressWarnings("unchecked")
     private CryptoMessagePersisterImpl persister(Plumber plumber, TaskExecutor promiseExecutor) {
         ObjectProvider<TransactionTemplate> noTransactions = mock(ObjectProvider.class);
+        return persister(plumber, new PromiseMaker(promiseExecutor, noTransactions));
+    }
+
+    private CryptoMessagePersisterImpl persister(Plumber plumber, PromiseMaker promiseMaker) {
         return new CryptoMessagePersisterImpl(delegate, keystoreHelper, props, new CreateCMSDocument(plumber),
-            mock(DecryptCMSDocument.class), new PromiseMaker(promiseExecutor, noTransactions), () -> null, plumber);
+            mock(DecryptCMSDocument.class), promiseMaker, () -> null, plumber);
+    }
+
+    /**
+     * Gives at most 1 KiB a read and waits a millisecond before each, so reading it to the end takes a while
+     */
+    private static class SlowInput extends InputStream {
+
+        private final byte[] bytes;
+        private volatile int read;
+
+        SlowInput(byte[] bytes) {
+            this.bytes = bytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            return read(one, 0, 1) < 0 ? -1 : one[0] & 0xff;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (read >= bytes.length) {
+                return -1;
+            }
+            try {
+                Thread.sleep(1);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException();
+            }
+            int n = Math.min(Math.min(len, 1024), bytes.length - read);
+            System.arraycopy(bytes, read, b, off, n);
+            read += n;
+            return n;
+        }
     }
 
     /**
