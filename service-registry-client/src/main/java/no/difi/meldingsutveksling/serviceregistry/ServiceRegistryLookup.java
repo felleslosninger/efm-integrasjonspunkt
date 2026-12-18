@@ -31,6 +31,9 @@ public class ServiceRegistryLookup {
     public List<ServiceRecord> getServiceRecords(SRParameter parameter) {
         try {
             return loadServiceRecords(parameter);
+        } catch (ServiceRegistryBadRequestException e) {
+            log.warn(markerFrom(parameter), "Service Registry rejected lookup with parameters {}: {}", parameter, e.getErrorDescription());
+            throw new MeldingsUtvekslingRuntimeException(e);
         } catch (ServiceRegistryLookupException e) {
             log.error(markerFrom(parameter), formatErrorMsg(parameter));
             throw new MeldingsUtvekslingRuntimeException(e);
