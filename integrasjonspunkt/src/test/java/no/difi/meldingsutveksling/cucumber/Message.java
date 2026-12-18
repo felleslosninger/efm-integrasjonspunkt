@@ -20,6 +20,8 @@ public class Message {
     private String conversationId;
     private String messageId;
     private ServiceIdentifier serviceIdentifier;
+    // The comment of the zip file from Fiks, if any
+    private String zipComment;
 
     Message attachment(Document attachment) {
         attachments.add(attachment);

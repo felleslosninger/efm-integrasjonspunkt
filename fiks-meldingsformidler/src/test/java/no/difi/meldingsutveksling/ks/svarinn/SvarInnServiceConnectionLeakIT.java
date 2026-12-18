@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
@@ -372,9 +373,12 @@ class SvarInnServiceConnectionLeakIT {
 
     @Test
     void tooMuchAfterTheLastFileInTheZipFileMakesReadingTheAttachmentsFail() throws Exception {
-        // ZipInputStream leser inntil 512 byte forbi den siste filen før den gir opp, og dem teller ikke grensen
-        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryption(invocation.getArgument(0), 0,
-                SvarInnService.MAX_BYTES_AFTER_LAST_FILE + 1024));
+        // ZipInputStream leser noe forbi den siste filen før den gir opp, og det teller ikke grensen. Godt
+        // over grensen, så det synes om resten leses
+        int bytesAfterZip = SvarInnService.MAX_BYTES_AFTER_LAST_FILE + 1024 * 1024;
+        AtomicReference<ByteArrayInputStream> decrypted = new AtomicReference<>();
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryption(invocation.getArgument(0), 0, bytesAfterZip,
+                decrypted));
 
         assertTimeoutPreemptively(TIMEOUT, () -> {
             try (Stream<Document> attachments = service.getAttachments(forsendelse("1"), reject)) {
@@ -384,8 +388,24 @@ class SvarInnServiceConnectionLeakIT {
             }
         });
 
+        // Lesingen stopper én byte etter grensen, regnet fra der ZipInputStream stoppet
+        byte[] zip = zipWith(bytesAfterZip);
+        assertThat(zip.length - decrypted.get().available())
+                .isEqualTo(readByZipInputStream(zip) + SvarInnService.MAX_BYTES_AFTER_LAST_FILE + 1);
         awaitDownloads();
         assertThat(rejected).isEmpty();
+    }
+
+    /**
+     * Hvor mye ZipInputStream leser av zip før getNextEntry gir null.
+     */
+    private static long readByZipInputStream(byte[] zip) throws IOException {
+        ByteArrayInputStream in = new ByteArrayInputStream(zip);
+        ZipInputStream entries = new ZipInputStream(in);
+        while (entries.getNextEntry() != null) {
+            entries.readAllBytes();
+        }
+        return zip.length - in.available();
     }
 
     @Test
@@ -416,18 +436,20 @@ class SvarInnServiceConnectionLeakIT {
      * Leser LARGE_FILE unntatt de siste bytesLeft bytene, og gir en hel zip-fil med bytesAfterZip nullbyte etter.
      */
     private static Resource decryption(Resource encrypted, int bytesLeft, int bytesAfterZip) {
+        return decryption(encrypted, bytesLeft, bytesAfterZip, new AtomicReference<>());
+    }
+
+    /**
+     * Som over, og legger den dekrypterte filen i decrypted, så det kan sjekkes hvor mye av den som er lest.
+     */
+    private static Resource decryption(Resource encrypted, int bytesLeft, int bytesAfterZip,
+                                       AtomicReference<ByteArrayInputStream> decrypted) {
         return new AbstractResource() {
             @Override
             public InputStream getInputStream() throws IOException {
                 encrypted.getInputStream().readNBytes(LARGE_FILE.length - bytesLeft);
-                ByteArrayOutputStream zip = new ByteArrayOutputStream();
-                try (ZipOutputStream out = new ZipOutputStream(zip)) {
-                    out.putNextEntry(new ZipEntry("arkivmelding.xml"));
-                    out.write("<arkivmelding/>".getBytes(StandardCharsets.UTF_8));
-                    out.closeEntry();
-                }
-                zip.write(new byte[bytesAfterZip]);
-                return new ByteArrayInputStream(zip.toByteArray());
+                decrypted.set(new ByteArrayInputStream(zipWith(bytesAfterZip)));
+                return decrypted.get();
             }
 
             @Override
@@ -435,5 +457,19 @@ class SvarInnServiceConnectionLeakIT {
                 return "decryption that ends early";
             }
         };
+    }
+
+    /**
+     * En zip-fil med arkivmelding.xml, og bytesAfterZip nullbyte etter.
+     */
+    private static byte[] zipWith(int bytesAfterZip) throws IOException {
+        ByteArrayOutputStream zip = new ByteArrayOutputStream();
+        try (ZipOutputStream out = new ZipOutputStream(zip)) {
+            out.putNextEntry(new ZipEntry("arkivmelding.xml"));
+            out.write("<arkivmelding/>".getBytes(StandardCharsets.UTF_8));
+            out.closeEntry();
+        }
+        zip.write(new byte[bytesAfterZip]);
+        return zip.toByteArray();
     }
 }
