@@ -24,6 +24,9 @@ public class IdentifierRelayController {
         ServiceRecord serviceRecord = null;
         try {
             serviceRecord = serviceRegistryLookup.getServiceRecord(SRParameter.builder(identifier).build());
+        } catch (ServiceRegistryBadRequestException e) {
+            log.warn("Service Registry rejected lookup of service record for {}: {}", identifier, e.getErrorDescription());
+            return ResponseEntity.badRequest().build();
         } catch (ServiceRegistryLookupException e) {
             log.error("Error while looking up service record for {}", identifier, e);
             return ResponseEntity.notFound().build();

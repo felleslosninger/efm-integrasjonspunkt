@@ -4,7 +4,9 @@ import lombok.RequiredArgsConstructor;
 import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.domain.capabilities.Capabilities;
 import no.difi.meldingsutveksling.exceptions.IdentifierNotFoundException;
+import no.difi.meldingsutveksling.exceptions.InvalidLookupParameterException;
 import no.difi.meldingsutveksling.serviceregistry.NotFoundInServiceRegistryException;
+import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryBadRequestException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -31,6 +33,9 @@ public class CapabilitiesController {
         } catch (MeldingsUtvekslingRuntimeException e) {
             if (e.getCause() instanceof NotFoundInServiceRegistryException) {
                 throw new IdentifierNotFoundException(e.getCause().getMessage());
+            }
+            if (e.getCause() instanceof ServiceRegistryBadRequestException badRequest) {
+                throw new InvalidLookupParameterException(badRequest.getErrorDescription());
             }
             throw e;
         }
