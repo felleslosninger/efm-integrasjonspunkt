@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.serviceregistry;
 
+import com.google.common.base.Strings;
 import com.google.common.collect.Maps;
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jose.proc.BadJWSException;
@@ -60,22 +61,36 @@ public class ServiceRegistryClient {
             if (httpException.getStatusCode() == HttpStatus.NOT_FOUND) {
                 throw new NotFoundInServiceRegistryException(parameter);
             }
-            byte[] errorBody = httpException.getResponseBodyAsByteArray();
-            try {
-                ErrorResponse error = objectMapper.readValue(errorBody, ErrorResponse.class);
-
-                throw new ServiceRegistryLookupException(String.format("Caught exception when looking up service record with parameter %s, http status %s (%s): %s",
-                        parameter, httpException.getStatusCode(), httpException.getStatusText(), error.getErrorDescription()), httpException);
-            } catch (JacksonException e) {
-                log.warn("Could not parse error response from service registry");
-                throw new ServiceRegistryLookupException("Caught exception when looking up service record with parameter %s, http status: %s (%s)".formatted(
-                        parameter, httpException.getStatusCode(), httpException.getStatusText()), httpException);
+            String errorDescription = getErrorDescription(httpException);
+            String message = errorDescription == null
+                    ? "Caught exception when looking up service record with parameter %s, http status: %s (%s)".formatted(
+                            parameter, httpException.getStatusCode(), httpException.getStatusText())
+                    : "Caught exception when looking up service record with parameter %s, http status %s (%s): %s".formatted(
+                            parameter, httpException.getStatusCode(), httpException.getStatusText(), errorDescription);
+            if (httpException.getStatusCode() == HttpStatus.BAD_REQUEST) {
+                throw new ServiceRegistryBadRequestException(message,
+                        errorDescription == null ? httpException.getStatusText() : errorDescription, httpException);
             }
+            throw new ServiceRegistryLookupException(message, httpException);
         } catch (HttpServerErrorException httpException) {
             throw unavailableOrRethrow(httpException, "Service Registry is temporarily unavailable when looking up service record with parameter %s".formatted(parameter));
         } catch (BadJWSException e) {
             log.error("Bad signature in service record response", e);
             throw new ServiceRegistryLookupException("Bad signature in response from service registry", e);
+        }
+    }
+
+    /**
+     * @return the error description from Service Registry's error response, or null if the response has none or
+     * cannot be parsed. The caller logs the failure, so a parse failure is only logged on debug.
+     */
+    private String getErrorDescription(HttpClientErrorException e) {
+        try {
+            ErrorResponse error = objectMapper.readValue(e.getResponseBodyAsByteArray(), ErrorResponse.class);
+            return error == null || Strings.isNullOrEmpty(error.getErrorDescription()) ? null : error.getErrorDescription();
+        } catch (JacksonException parseException) {
+            log.debug("Could not parse error response from service registry: {}", parseException.getMessage());
+            return null;
         }
     }
 
