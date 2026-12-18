@@ -35,6 +35,12 @@ import static com.google.common.base.Strings.isNullOrEmpty;
 @Component
 public class SvarInnService {
 
+    // Generous: the end markers are a few bytes
+    static final int MAX_BYTES_AFTER_ENCRYPTED_CONTENT = 64 * 1024;
+    // Generous: after the last file, a zip file has a record per file with its name, and an end record with a comment of
+    // at most 64 KiB. This allows on the order of 100 000 files.
+    static final int MAX_BYTES_AFTER_LAST_FILE = 16 * 1024 * 1024;
+
     private final SvarInnClient svarInnClient;
     private final SvarInnFileDecryptor decryptor;
     private final IntegrasjonspunktProperties properties;
@@ -47,7 +53,7 @@ public class SvarInnService {
         InputStream encrypted = svarInnClient.downloadZipFile(forsendelse, reject);
         try {
             Resource decrypted = decryptor.decrypt(new InputStreamResource(encrypted));
-            return unzip(forsendelse, decrypted).onClose(() -> closeDownload(forsendelse, encrypted));
+            return unzip(forsendelse, decrypted, encrypted).onClose(() -> closeDownload(forsendelse, encrypted));
         } catch (Throwable t) {
             closeDownload(forsendelse, encrypted);
             throw t;
@@ -62,9 +68,45 @@ public class SvarInnService {
         }
     }
 
-    private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted) {
+    /**
+     * After the encrypted content, a CMS file only has the end markers of its structures, a few bytes. More than
+     * {@link #MAX_BYTES_AFTER_ENCRYPTED_CONTENT} fails, so the receive does not read on after the attachments for long.
+     * <p>
+     * This finds a download that fails after the encrypted content, but not one that just ends early there, as a
+     * response without a length (neither Content-Length nor chunked) does when the connection is closed: the end markers
+     * are not checked. The attachments are whole then, since the decryption fails when the encrypted content is cut
+     * off, and the rest is not used.
+     */
+    private static void readRestOfDownload(Forsendelse forsendelse, InputStream download) throws IOException {
+        if (download.readNBytes(MAX_BYTES_AFTER_ENCRYPTED_CONTENT + 1).length > MAX_BYTES_AFTER_ENCRYPTED_CONTENT) {
+            throw new IOException("More than %d bytes after the encrypted content of forsendelse with id=%s"
+                    .formatted(MAX_BYTES_AFTER_ENCRYPTED_CONTENT, forsendelse.getId()));
+        }
+    }
+
+    /**
+     * Reads the rest of the decrypted file after the last file in the zip, from where the ZipInputStream stopped: it has
+     * read up to some 540 bytes further, which are not counted. More than {@link #MAX_BYTES_AFTER_LAST_FILE} fails, so
+     * the receive does not read on after the attachments for long.
+     */
+    private static void readRestOfDecryptedFile(Forsendelse forsendelse, InputStream decrypted) throws IOException {
+        byte[] buffer = new byte[8192];
+        long read = 0;
+        int n;
+        // No more than one byte past the limit, which is enough to know it is passed
+        while (read <= MAX_BYTES_AFTER_LAST_FILE
+                && (n = decrypted.read(buffer, 0, (int) Math.min(buffer.length, MAX_BYTES_AFTER_LAST_FILE + 1L - read))) >= 0) {
+            read += n;
+        }
+        if (read > MAX_BYTES_AFTER_LAST_FILE) {
+            throw new IOException("More than %d bytes after the last file in the zip file of forsendelse with id=%s"
+                    .formatted(MAX_BYTES_AFTER_LAST_FILE, forsendelse.getId()));
+        }
+    }
+
+    private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted, InputStream download) {
         try {
-            Iterator<Document> sourceIterator = getDocumentIterator(forsendelse, decrypted.getInputStream());
+            Iterator<Document> sourceIterator = getDocumentIterator(forsendelse, decrypted.getInputStream(), download);
             Iterable<Document> iterable = () -> sourceIterator;
             return StreamSupport.stream(iterable.spliterator(), false);
         } catch (IOException e) {
@@ -73,7 +115,7 @@ public class SvarInnService {
     }
 
     @NonNull
-    private Iterator<Document> getDocumentIterator(Forsendelse forsendelse, InputStream inputStream) {
+    private Iterator<Document> getDocumentIterator(Forsendelse forsendelse, InputStream inputStream, InputStream download) {
         Map<String, String> mimeTypeMap = forsendelse.getFilmetadata()
                 .stream()
                 .collect(Collectors.toMap(Forsendelse.Filmetadata::getFilnavn, Forsendelse.Filmetadata::getMimetype));
@@ -82,12 +124,35 @@ public class SvarInnService {
 
             private final ZipInputStream stream = new ZipInputStream(inputStream);
             private ZipEntry entry;
+            private boolean drained;
+            // Thrown again if asked again, so a failure there is never followed by a clean end
+            private IOException drainFailure;
 
             @Override
             @SneakyThrows
             public boolean hasNext() {
+                if (drainFailure != null) {
+                    throw drainFailure;
+                }
                 if (entry == null) {
                     entry = stream.getNextEntry();
+                }
+                if (entry == null && !drained) {
+                    try {
+                        // getNextEntry also returns null when the file ends where an entry should start, as when it is
+                        // cut off between entries, and the decryption then ends with an EOFException that getNextEntry
+                        // swallows. Reading the rest of the decrypted file makes that fail.
+                        readRestOfDecryptedFile(forsendelse, inputStream);
+                        // The decryption can end before the download does, and the download is closed when the
+                        // attachments are, which hides a failure after that. Reading the download to its end makes such
+                        // a failure fail this, also when only bytes after the encrypted content are lost: the file is
+                        // then retried, though it may be whole. Nothing else reads the download any more.
+                        readRestOfDownload(forsendelse, download);
+                    } catch (IOException e) {
+                        drainFailure = e;
+                        throw e;
+                    }
+                    drained = true;
                 }
 
                 return entry != null;

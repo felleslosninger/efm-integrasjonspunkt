@@ -1,10 +1,13 @@
 package no.difi.meldingsutveksling.nextmove;
 
 import no.difi.meldingsutveksling.clock.ClockConfig;
+import no.difi.meldingsutveksling.config.IntegrasjonspunktHandlerExceptionResolver;
 import no.difi.meldingsutveksling.config.JacksonConfig;
+import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.nextmove.v2.CapabilitiesController;
 import no.difi.meldingsutveksling.nextmove.v2.CapabilitiesFactory;
 import no.difi.meldingsutveksling.oauth2.Oauth2ClientSecurityConfig;
+import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryBadRequestException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -31,7 +34,7 @@ import static org.springframework.restdocs.payload.PayloadDocumentation.response
 import static org.springframework.restdocs.request.RequestDocumentation.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@Import({ClockConfig.class, JacksonConfig.class, JacksonMockitoConfig.class})
+@Import({ClockConfig.class, JacksonConfig.class, JacksonMockitoConfig.class, IntegrasjonspunktHandlerExceptionResolver.class})
 @WebMvcTest({Oauth2ClientSecurityConfig.class, CapabilitiesController.class})
 @AutoConfigureMoveRestDocs
 @ActiveProfiles("test")
@@ -225,5 +228,20 @@ public class CapabilitiesControllerTest {
                 );
 
         verify(capabilitiesFactory).getCapabilities(eq("987654321"), isNull(), eq("admin-process"));
+    }
+
+    @Test
+    public void getCapabilitiesWithIdentifierRejectedByServiceRegistryGives400() throws Exception {
+        given(capabilitiesFactory.getCapabilities(anyString(), isNull(), isNull())).willThrow(new MeldingsUtvekslingRuntimeException(
+                new ServiceRegistryBadRequestException("http status 400", "Invalid value for 'identifier'", new RuntimeException())));
+
+        mvc.perform(
+                get("/api/capabilities/{receiverIdentifier}", "1234")
+                        .with(SecurityMockMvcRequestPostProcessors.httpBasic("testuser", "testpassword"))
+                        .accept(MediaType.APPLICATION_JSON)
+        )
+                .andDo(MockMvcResultHandlers.print())
+                .andExpect(status().isBadRequest())
+                .andExpect(status().reason("ServiceRegistry rejected the lookup: Invalid value for 'identifier'"));
     }
 }
