@@ -44,7 +44,7 @@ public class NextMoveMessageInController {
     private final NextMoveMessageInService messageService;
 
     @GetMapping
-    @Transactional
+    @Transactional(readOnly = true)
     public Page<StandardBusinessDocument> findMessages(
         @Valid NextMoveInMessageQueryInput input,
         @PageableDefault Pageable pageable) {
