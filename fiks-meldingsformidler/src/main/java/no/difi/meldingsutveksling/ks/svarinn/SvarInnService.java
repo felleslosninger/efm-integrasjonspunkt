@@ -69,6 +69,11 @@ public class SvarInnService {
     /**
      * After the encrypted content, a CMS file only has the end markers of its structures, a few bytes. More than
      * {@link #MAX_BYTES_AFTER_ENCRYPTED_CONTENT} fails, so the receive does not read on after the attachments for long.
+     * <p>
+     * This finds a download that fails after the encrypted content, but not one that just ends early there, as a
+     * response without a length (neither Content-Length nor chunked) does when the connection is closed: the end markers
+     * are not checked. The attachments are whole then, since the decryption fails when the encrypted content is cut
+     * off, and the rest is not used.
      */
     private static void readRestOfDownload(Forsendelse forsendelse, InputStream download) throws IOException {
         if (download.readNBytes(MAX_BYTES_AFTER_ENCRYPTED_CONTENT + 1).length > MAX_BYTES_AFTER_ENCRYPTED_CONTENT) {

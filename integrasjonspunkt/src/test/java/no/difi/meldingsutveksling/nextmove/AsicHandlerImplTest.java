@@ -99,8 +99,14 @@ class AsicHandlerImplTest {
     }
 
     private ByteArrayResource decrypt(Resource encryptedAsic) throws IOException {
+        // To the end, so the asic has been written, and a failure reported, before rejected is checked. The decryption
+        // can stop before the end.
+        ByteArrayResource whole;
+        try (InputStream inputStream = encryptedAsic.getInputStream()) {
+            whole = new ByteArrayResource(inputStream.readAllBytes());
+        }
         Resource decrypted = new DecryptCMSDocument().decrypt(DecryptCMSDocument.Input.builder()
-            .resource(encryptedAsic)
+            .resource(whole)
             .keystoreHelper(keystoreHelper)
             .build());
         try (InputStream inputStream = decrypted.getInputStream()) {
