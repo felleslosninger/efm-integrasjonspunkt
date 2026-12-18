@@ -17,7 +17,6 @@ import org.springframework.util.StreamUtils;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +37,9 @@ public class SvarInnService {
 
     // Generous: the end markers are a few bytes
     static final int MAX_BYTES_AFTER_ENCRYPTED_CONTENT = 64 * 1024;
+    // Generous: after the last file, a zip file has a record per file with its name, and an end record with a comment of
+    // at most 64 KiB. This allows on the order of 100 000 files.
+    static final int MAX_BYTES_AFTER_LAST_FILE = 16 * 1024 * 1024;
 
     private final SvarInnClient svarInnClient;
     private final SvarInnFileDecryptor decryptor;
@@ -82,6 +84,24 @@ public class SvarInnService {
         }
     }
 
+    /**
+     * Reads the rest of the decrypted file after the last file in the zip, from where the ZipInputStream stopped: it has
+     * read up to some 540 bytes further, which are not counted. More than {@link #MAX_BYTES_AFTER_LAST_FILE} fails, so
+     * the receive does not read on after the attachments for long.
+     */
+    private static void readRestOfDecryptedFile(Forsendelse forsendelse, InputStream decrypted) throws IOException {
+        byte[] buffer = new byte[8192];
+        long read = 0;
+        int n;
+        while ((n = decrypted.read(buffer)) >= 0) {
+            read += n;
+            if (read > MAX_BYTES_AFTER_LAST_FILE) {
+                throw new IOException("More than %d bytes after the last file in the zip file of forsendelse with id=%s"
+                        .formatted(MAX_BYTES_AFTER_LAST_FILE, forsendelse.getId()));
+            }
+        }
+    }
+
     private Stream<Document> unzip(Forsendelse forsendelse, Resource decrypted, InputStream download) {
         try {
             Iterator<Document> sourceIterator = getDocumentIterator(forsendelse, decrypted.getInputStream(), download);
@@ -120,7 +140,7 @@ public class SvarInnService {
                         // getNextEntry also returns null when the file ends where an entry should start, as when it is
                         // cut off between entries, and the decryption then ends with an EOFException that getNextEntry
                         // swallows. Reading the rest of the decrypted file makes that fail.
-                        inputStream.transferTo(OutputStream.nullOutputStream());
+                        readRestOfDecryptedFile(forsendelse, inputStream);
                         // The decryption can end before the download does, and the download is closed when the
                         // attachments are, which hides a failure after that. Reading the download to its end makes such
                         // a failure fail this, also when only bytes after the encrypted content are lost: the file is

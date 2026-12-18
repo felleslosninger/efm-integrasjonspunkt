@@ -370,11 +370,52 @@ class SvarInnServiceConnectionLeakIT {
         assertThat(rejected).isEmpty();
     }
 
+    @Test
+    void tooMuchAfterTheLastFileInTheZipFileMakesReadingTheAttachmentsFail() throws Exception {
+        // ZipInputStream leser inntil 512 byte forbi den siste filen før den gir opp, og dem teller ikke grensen
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryption(invocation.getArgument(0), 0,
+                SvarInnService.MAX_BYTES_AFTER_LAST_FILE + 1024));
+
+        assertTimeoutPreemptively(TIMEOUT, () -> {
+            try (Stream<Document> attachments = service.getAttachments(forsendelse("1"), reject)) {
+                // Mer enn grensen etter den siste filen leses ikke, og mottaket feiler
+                assertThatThrownBy(() -> attachments.forEach(attachment -> {
+                })).isInstanceOf(IOException.class).hasMessageContaining("after the last file");
+            }
+        });
+
+        awaitDownloads();
+        assertThat(rejected).isEmpty();
+    }
+
+    @Test
+    void attachmentsAreReadWhenNoMoreThanTheLimitIsLeftAfterTheLastFileInTheZipFile() throws Exception {
+        // Grensen gjelder alt etter den siste filen, også zip-filens egen fortegnelse og sluttpost
+        when(decryptor.decrypt(any())).thenAnswer(invocation -> decryption(invocation.getArgument(0), 0,
+                SvarInnService.MAX_BYTES_AFTER_LAST_FILE - 1024));
+
+        assertTimeoutPreemptively(TIMEOUT, () -> {
+            try (Stream<Document> attachments = service.getAttachments(forsendelse("1"), reject)) {
+                assertThat(attachments).extracting(Document::getFilename).containsExactly("arkivmelding.xml");
+            }
+        });
+
+        awaitDownloads();
+        assertThat(rejected).isEmpty();
+    }
+
     /**
      * Som DecryptCMSDocument når den krypterte filen har mer etter innholdet: leser LARGE_FILE unntatt de siste
      * bytesLeft bytene, og gir en hel zip-fil uten å lese resten.
      */
     private static Resource decryptionThatEndsEarly(Resource encrypted, int bytesLeft) {
+        return decryption(encrypted, bytesLeft, 0);
+    }
+
+    /**
+     * Leser LARGE_FILE unntatt de siste bytesLeft bytene, og gir en hel zip-fil med bytesAfterZip nullbyte etter.
+     */
+    private static Resource decryption(Resource encrypted, int bytesLeft, int bytesAfterZip) {
         return new AbstractResource() {
             @Override
             public InputStream getInputStream() throws IOException {
@@ -385,6 +426,7 @@ class SvarInnServiceConnectionLeakIT {
                     out.write("<arkivmelding/>".getBytes(StandardCharsets.UTF_8));
                     out.closeEntry();
                 }
+                zip.write(new byte[bytesAfterZip]);
                 return new ByteArrayInputStream(zip.toByteArray());
             }
 
