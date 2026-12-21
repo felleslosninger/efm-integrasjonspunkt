@@ -40,7 +40,7 @@ class SvarUtWebServiceClientTest {
     @Test
     void sendMessage_configuredSender_sendsWithTheirClient() throws Exception {
         SendForsendelseMedId forsendelse = new SendForsendelseMedId();
-        when(fiksMapper.mapFrom(any(), any(), any(), any())).thenReturn(forsendelse);
+        when(fiksMapper.mapFrom(any(), any(), any())).thenReturn(forsendelse);
         when(internalClient.sendMessage(forsendelse)).thenReturn("forsendelse-id");
 
         assertThat(client.sendMessage(MESSAGE_ID, message(SENDER), mock(X509Certificate.class), mock(Reject.class)))
