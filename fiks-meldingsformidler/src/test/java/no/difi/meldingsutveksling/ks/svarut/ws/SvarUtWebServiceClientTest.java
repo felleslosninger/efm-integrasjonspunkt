@@ -82,6 +82,21 @@ class SvarUtWebServiceClientTest {
     }
 
     /**
+     * Statuspollingen (DpfStatusStrategy) slår opp id-en slik statusoppslaget skriver den, uten å se bort fra store og
+     * små bokstaver. Den lagres derfor slik statusoppslaget skriver den.
+     */
+    @Test
+    void sendMessage_duplikatWithIdInDifferentCaseInTheLookups_returnsItAsInTheStatus() throws Exception {
+        givenDuplikat();
+        when(internalClient.getForsendelseIds(MESSAGE_ID)).thenReturn(List.of(FORSENDELSES_ID));
+        when(internalClient.getForsendelseStatuser(Set.of(FORSENDELSES_ID)))
+            .thenReturn(List.of(status(FORSENDELSES_ID.toLowerCase(), ForsendelseStatus.MOTTATT)));
+
+        assertThat(client.sendMessage(FORSENDELSES_ID.toLowerCase(), message(SENDER), mock(X509Certificate.class), mock(Reject.class)))
+            .isEqualTo(FORSENDELSES_ID.toLowerCase());
+    }
+
+    /**
      * Id-en kan tilhøre en annen melding, f.eks. fordi klienten har brukt samme SenderRef for flere meldinger.
      */
     @Test

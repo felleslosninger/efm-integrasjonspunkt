@@ -14,7 +14,6 @@ import no.difi.move.common.io.pipe.Reject;
 import java.security.cert.X509Certificate;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -75,13 +74,14 @@ class SvarUtWebServiceClient implements SvarUtClient {
                 "no forsendelse in SvarUt with eksternref=%s has this forsendelsesid".formatted(messageId));
         }
 
-        no.difi.meldingsutveksling.ks.svarut.ws.ForsendelseStatus status = lookup(forsendelsesId, messageId,
+        // Id-en lagres slik statusoppslaget skriver den, siden statuspollingen (DpfStatusStrategy) slår opp på den
+        // uten å se bort fra store og små bokstaver
+        Optional<StatusResult> statusResult = lookup(forsendelsesId, messageId,
                 () -> client.getForsendelseStatuser(Set.of(svarUtId.get()))).stream()
             .filter(s -> svarUtId.get().equalsIgnoreCase(s.getForsendelsesid()))
-            .map(StatusResult::getForsendelseStatus)
-            .filter(Objects::nonNull)
-            .findFirst()
-            .orElse(null);
+            .filter(s -> s.getForsendelseStatus() != null)
+            .findFirst();
+        no.difi.meldingsutveksling.ks.svarut.ws.ForsendelseStatus status = statusResult.map(StatusResult::getForsendelseStatus).orElse(null);
         if (status == null) {
             // Forsendelsen finnes, men statusen mangler eller er ukjent for denne WSDL-en. Det avgjøres ved et nytt forsøk.
             throw new SvarUtServiceException("SvarUt reports forsendelsesid %s for messageId=%s as already in use, but gave no known status for it. Will retry."
@@ -93,8 +93,8 @@ class SvarUtWebServiceClient implements SvarUtClient {
         }
 
         log.warn("SvarUt already has forsendelse {} for messageId={} (status {}), probably from an earlier attempt where the response was lost. The message is treated as sent.",
-            svarUtId.get(), messageId, status);
-        return svarUtId.get();
+            statusResult.get().getForsendelsesid(), messageId, status);
+        return statusResult.get().getForsendelsesid();
     }
 
     /**
