@@ -7,6 +7,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.http.Request;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ServiceIdentifier;
@@ -29,6 +30,8 @@ import no.difi.meldingsutveksling.serviceregistry.externalmodel.InfoRecord;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.meldingsutveksling.status.MessageStatusFactory;
 import no.difi.move.common.dokumentpakking.CreateCMSDocument;
+import no.difi.move.common.io.pipe.PipeResource;
+import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import no.ks.svarut.klient.SvarUtKlientException;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,8 +43,13 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.core.task.SimpleAsyncTaskExecutor;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.SequenceInputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
@@ -63,9 +71,14 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Tester REST-integrasjonen mot SvarUt (difi.move.fiks.ut.type=rest) med de ekte
@@ -81,6 +94,7 @@ class SvarUtRestClientIT {
     private static final UUID ON_BEHALF_OF_KONTO_ID = UUID.fromString("8d1e2f3a-4b5c-4d6e-9f70-8192a3b4c5d6");
     private static final String RECEIVER = "910076787";
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final Plumber PLUMBER = new Plumber(new SimpleAsyncTaskExecutor());
 
     @RegisterExtension
     static WireMockExtension wireMock = WireMockExtension.newInstance()
@@ -116,7 +130,7 @@ class SvarUtRestClientIT {
         given(persister.read(MESSAGE_ID, "hoveddokument.pdf")).willReturn(resource("PDF-innhold"));
         given(persister.read(MESSAGE_ID, "vedlegg.txt")).willReturn(resource("TXT-innhold"));
         given(createCMSDocument.encrypt(any(CreateCMSDocument.Input.class), any(Reject.class)))
-            .willAnswer(i -> i.getArgument(0, CreateCMSDocument.Input.class).getResource());
+            .willAnswer(i -> encrypted(i.getArgument(0, CreateCMSDocument.Input.class).getResource(), i.getArgument(1, Reject.class)));
         given(serviceRegistry.getInfoRecord(RECEIVER)).willReturn(new InfoRecord(RECEIVER, "Mottaker kommune", new EntityType("Organisasjonsledd", "ORGL"),
             new BrregPostadresse("Mottakervegen 1", "5000", "Bergen", "Norge")));
 
@@ -163,6 +177,99 @@ class SvarUtRestClientIT {
         assertThat(vedlegg.getHeader("Content-Disposition").firstValue()).contains("filename=\"vedlegg.txt\"");
         assertThat(vedlegg.getHeader("Content-Type").firstValue()).isEqualTo("text/plain");
         assertThat(vedlegg.getBody().asString()).isEqualTo("TXT-innhold");
+    }
+
+    /**
+     * SvarUt-klienten slår opp innholdet per filnavn. Ble filen tatt med to ganger, ble samme stream lagt inn som to
+     * deler, og den andre feilet med "Pipe closed" fordi den første hadde lest og lukket den.
+     */
+    @Test
+    void sendMessage_fileReferencedFromSeveralDokumentobjekt_sendsItOnce() throws Exception {
+        String arkivmelding = new ClassPathResource("svarut-rest/arkivmelding.xml").getContentAsString(StandardCharsets.UTF_8);
+        String hoveddokumentObjekt = arkivmelding.replaceFirst("(?s).*(<dokumentobjekt>(?:(?!</dokumentobjekt>).)*hoveddokument\\.pdf.*?</dokumentobjekt>).*", "$1");
+        // Vedlegget står først i arkivmeldingen, og viser også til hoveddokumentet
+        given(persister.read(MESSAGE_ID, "arkivmelding.xml"))
+            .willReturn(resource(arkivmelding.replaceFirst("</dokumentobjekt>", "</dokumentobjekt>" + hoveddokumentObjekt)));
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Reject reject = mock(Reject.class);
+
+        client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject);
+
+        LoggedRequest request = wireMock.getAllServeEvents().getFirst().getRequest();
+        assertThat(request.getParts()).extracting(Request.Part::getName).containsExactly("forsendelse", "filer_0", "filer_1");
+        assertThat(request.getPart("filer_0").getBody().asString()).isEqualTo("PDF-innhold");
+        assertThat(request.getPart("filer_1").getBody().asString()).isEqualTo("TXT-innhold");
+        verifyNoInteractions(reject);
+    }
+
+    /**
+     * En fil som ikke sendes, f.eks. arkivmelding.xml, ble kryptert uten å bli lest. Var den større enn pipen, feilet
+     * krypteringen når den ble lukket, og feilen ble avvist selv om SvarUt hadde tatt imot forsendelsen.
+     */
+    @Test
+    void sendMessage_filesNotInForsendelse_areNotEncrypted() throws Exception {
+        given(persister.read(MESSAGE_ID, "ikke-referert.pdf")).willReturn(resource("x".repeat(100_000)));
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Reject reject = mock(Reject.class);
+        NextMoveOutMessage message = message();
+        message.setFiles(Set.of(
+            file("arkivmelding.xml", "application/xml"),
+            file("hoveddokument.pdf", "application/pdf"),
+            file("vedlegg.txt", "text/plain"),
+            file("ikke-referert.pdf", "application/pdf")));
+
+        client.sendMessage(MESSAGE_ID, message, mock(X509Certificate.class), reject);
+
+        then(createCMSDocument).should(times(2)).encrypt(any(CreateCMSDocument.Input.class), any(Reject.class));
+        then(persister).should(never()).read(MESSAGE_ID, "ikke-referert.pdf");
+        verifyNoInteractions(reject);
+    }
+
+    @Test
+    void sendMessage_encryptionFails_failsWithThatError() throws Exception {
+        given(persister.read(MESSAGE_ID, "hoveddokument.pdf")).willReturn(new ByteArrayResource(new byte[0]) {
+            @Override
+            public InputStream getInputStream() {
+                throw new IllegalStateException("Kryptering feilet");
+            }
+        });
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Reject reject = mock(Reject.class);
+
+        assertThatThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .hasRootCauseInstanceOf(IllegalStateException.class)
+            .hasRootCauseMessage("Kryptering feilet");
+        verifyNoInteractions(reject);
+    }
+
+    /**
+     * Et dokument som er delvis sendt når krypteringen feiler, skal ikke bli sendt avkortet.
+     */
+    @Test
+    void sendMessage_encryptionFailsAfterPartOfDocument_failsWithThatError() throws Exception {
+        given(persister.read(MESSAGE_ID, "hoveddokument.pdf")).willReturn(new ByteArrayResource(new byte[0]) {
+            @Override
+            public InputStream getInputStream() {
+                // Mer enn pipen rommer, slik at Jetty har begynt å sende dokumentet
+                return new SequenceInputStream(new ByteArrayInputStream(new byte[100_000]), new InputStream() {
+                    @Override
+                    public int read() throws IOException {
+                        throw new IOException("Kryptering feilet underveis");
+                    }
+                });
+            }
+        });
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(UUID.randomUUID()))));
+        Reject reject = mock(Reject.class);
+
+        assertThatThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .hasRootCauseInstanceOf(IOException.class)
+            .hasRootCauseMessage("Kryptering feilet underveis");
+        verifyNoInteractions(reject);
     }
 
     @Test
@@ -633,6 +740,20 @@ class SvarUtRestClientIT {
 
     private static Resource resource(String content) {
         return new ByteArrayResource(content.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * Som CreateCMSDocument.encrypt, uten å kryptere: innholdet skrives til en pipe i en annen tråd, og kan bare leses
+     * én gang.
+     */
+    private static Resource encrypted(Resource resource, Reject reject) {
+        return new PipeResource(PLUMBER.pipe("Encrypting", inlet -> {
+            try (InputStream inputStream = resource.getInputStream()) {
+                inputStream.transferTo(inlet);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }, reject), "Encrypted " + resource.getDescription());
     }
 
     private static NextMoveOutMessage message() {
