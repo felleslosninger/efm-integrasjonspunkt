@@ -32,10 +32,8 @@ public class AltinnNextMoveMessageHandler implements AltinnMessageHandler {
         Resource asic = altinnPackage.getAsic();
         log.debug("NextMove message id=%s".formatted(sbd.getMessageId()));
 
+        // The temporary file of the asic is deleted by the caller, also when enqueueing fails
         nextMoveQueue.enqueueIncomingMessage(sbd, DPO, asic);
-        if (altinnPackage.getTmpFile() != null) {
-            altinnPackage.getTmpFile().delete();
-        }
 
         if (SBDUtil.isReceipt(sbd)) {
             sbd.getBusinessMessage(ArkivmeldingKvitteringMessage.class).ifPresent(receipt ->

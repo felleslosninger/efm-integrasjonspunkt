@@ -88,12 +88,15 @@ public class AltinnPackage {
         }
     }
 
+    /**
+     * The asic, if any, is copied to a temporary file, which the caller deletes. If this fails, it is deleted here.
+     */
     public static AltinnPackage from(File f, ApplicationContext context) throws IOException, JAXBException {
+        TmpFile tmpAsicFile = null;
         try (ZipFile zipFile = new ZipFile(f)) {
             Unmarshaller unmarshaller = ctx.createUnmarshaller();
 
             StandardBusinessDocument sbd = null;
-            TmpFile tmpAsicFile = null;
             Resource asic = null;
 
             Enumeration<? extends ZipEntry> entries = zipFile.entries();
@@ -109,6 +112,9 @@ public class AltinnPackage {
                         sbd = unmarshaller.unmarshal(source, StandardBusinessDocument.class).getValue();
                         break;
                     case ASIC_FILE:
+                        if (tmpAsicFile != null) {
+                            throw new InvalidAltinnPackageException("Altinn zip contains more than one " + ASIC_FILE);
+                        }
                         tmpAsicFile = TmpFile.create(zipFile.getInputStream(zipEntry));
                         asic = new FileSystemResource(tmpAsicFile.getFile());
                         break;
@@ -118,12 +124,14 @@ public class AltinnPackage {
             }
 
             if (sbd == null) {
-                if (tmpAsicFile != null) {
-                    tmpAsicFile.delete();
-                }
                 throw new InvalidAltinnPackageException("Altinn zip does not contain BestEdu document, cannot proceed");
             }
             return new AltinnPackage(sbd, asic, tmpAsicFile);
+        } catch (IOException | JAXBException | RuntimeException | Error e) {
+            if (tmpAsicFile != null) {
+                tmpAsicFile.delete();
+            }
+            throw e;
         }
     }
 
