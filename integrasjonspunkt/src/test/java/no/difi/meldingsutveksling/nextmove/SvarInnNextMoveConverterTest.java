@@ -5,6 +5,7 @@ import no.arkivverket.standarder.noark5.arkivmelding.Journalpost;
 import no.arkivverket.standarder.noark5.arkivmelding.Saksmappe;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalposttype;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalstatus;
+import no.difi.meldingsutveksling.DateTimeUtil;
 import no.difi.meldingsutveksling.UUIDGenerator;
 import no.difi.meldingsutveksling.api.AsicHandler;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
@@ -30,7 +31,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.springframework.core.io.Resource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
@@ -39,6 +39,7 @@ import org.w3c.dom.Node;
 
 import jakarta.xml.bind.JAXBException;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -50,7 +51,6 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -78,12 +78,15 @@ class SvarInnNextMoveConverterTest {
 
     private final Reject reject = mock(Reject.class);
 
-    @InjectMocks
+    private final Clock clock = Clock.fixed(Instant.parse("2019-03-25T11:38:23.123456Z"), DateTimeUtil.DEFAULT_ZONE_ID);
+
     private SvarInnNextMoveConverter target;
     private Forsendelse svarInnPackage;
 
     @BeforeEach
     void setUp() throws JAXBException {
+        target = new SvarInnNextMoveConverter(svarInnServiceMock, asicHandlerMock, sbdFactoryMock, propertiesMock,
+            keystoreHelperMock, arkivmeldingUtilMock, uuidGeneratorMock, clock);
         setupValidSvarInnPackage();
         FiksConfig fiksConfig = mockFiksConfig();
         when(propertiesMock.getFiks()).thenReturn(fiksConfig);
@@ -218,9 +221,10 @@ class SvarInnNextMoveConverterTest {
     }
 
     @Test
-    void convert_JournalaarIsNull_ShouldPass() {
+    void convert_JournalaarIsNull_ShouldPass() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setJournalaar(null);
         assertDoesNotThrow(() -> target.convert(svarInnPackage, reject));
+        assertEquals(2019, captureJournalpost().getJournalaar().intValue());
     }
 
     @Test
@@ -458,31 +462,18 @@ class SvarInnNextMoveConverterTest {
     void convert_BlankJournaldato_IsNow() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setJournaldato(" ");
 
-        Instant before = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         target.convert(svarInnPackage, reject);
-        Instant after = Instant.now();
 
-        var journaldato = captureJournalpost().getJournaldato();
-        assertNowWithMillis(journaldato, before, after);
+        assertEquals("2019-03-25T12:38:23.123+01:00", captureJournalpost().getJournaldato().toString());
     }
 
     @Test
     void convert_BlankDokumentetsDato_GivesTidspunktNowNotStartOfDay() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setDokumentetsDato("");
 
-        Instant before = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
         target.convert(svarInnPackage, reject);
-        Instant after = Instant.now();
 
-        assertNowWithMillis(captureArkivmelding().getTidspunkt(), before, after);
-    }
-
-    private static void assertNowWithMillis(javax.xml.datatype.XMLGregorianCalendar value, Instant before, Instant after) {
-        Instant actual = value.toGregorianCalendar().toInstant();
-        assertFalse(actual.isBefore(before), actual + " is before " + before);
-        assertFalse(actual.isAfter(after), actual + " is after " + after);
-        assertTrue(value.toString().matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"), value.toString());
-        assertNotEquals(javax.xml.datatype.DatatypeConstants.FIELD_UNDEFINED, value.getTimezone());
+        assertEquals("2019-03-25T12:38:23.123+01:00", captureArkivmelding().getTidspunkt().toString());
     }
 
     private List<String> captureVirksomhetsspesifikkeMetadata() throws JAXBException {

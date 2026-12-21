@@ -20,7 +20,7 @@ import org.springframework.validation.Validator;
 import java.io.IOException;
 import java.util.TimeZone;
 
-import static no.difi.meldingsutveksling.DateTimeUtil.DEFAULT_TIME_ZONE;
+import static no.difi.meldingsutveksling.DateTimeUtil.DEFAULT_ZONE_ID;
 
 @SpringBootApplication
 public class IntegrasjonspunktApplication extends SpringBootServletInitializer {
@@ -39,7 +39,7 @@ public class IntegrasjonspunktApplication extends SpringBootServletInitializer {
 
     @PostConstruct
     void started() {
-        TimeZone.setDefault(DEFAULT_TIME_ZONE);
+        TimeZone.setDefault(TimeZone.getTimeZone(DEFAULT_ZONE_ID));
     }
 
     public static void main(String[] args) {
