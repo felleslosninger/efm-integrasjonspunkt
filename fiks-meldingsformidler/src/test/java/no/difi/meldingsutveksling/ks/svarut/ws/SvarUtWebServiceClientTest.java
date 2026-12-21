@@ -141,6 +141,35 @@ class SvarUtWebServiceClientTest {
             .hasMessage("Read timed out");
     }
 
+    /**
+     * {@link SvarUtFaultInterceptor} gjør noen SOAP-faults om til {@link QueueInterruptException}. På et oppslag skal
+     * det ikke gi status FEIL for en melding som kan være levert.
+     */
+    @Test
+    void sendMessage_duplikatAndEksternrefLookupInterrupted_doesNotInterruptQueue() throws Exception {
+        givenDuplikat();
+        QueueInterruptException fault = new QueueInterruptException("Feil under lesing av forespørselen");
+        when(internalClient.getForsendelseIds(MESSAGE_ID)).thenThrow(fault);
+
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.sendMessage(FORSENDELSES_ID, message(SENDER), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessage("SvarUt reports forsendelsesid %s for messageId=%s as already in use, but the lookup of it failed. Will retry."
+                .formatted(FORSENDELSES_ID, MESSAGE_ID))
+            .withCause(fault);
+    }
+
+    @Test
+    void sendMessage_duplikatAndStatusLookupInterrupted_doesNotInterruptQueue() throws Exception {
+        givenDuplikat();
+        QueueInterruptException fault = new QueueInterruptException("Ugyldig innhold");
+        when(internalClient.getForsendelseIds(MESSAGE_ID)).thenReturn(List.of(FORSENDELSES_ID));
+        when(internalClient.getForsendelseStatuser(any())).thenThrow(fault);
+
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.sendMessage(FORSENDELSES_ID, message(SENDER), mock(X509Certificate.class), mock(Reject.class)))
+            .withCause(fault);
+    }
+
     @Test
     void getForsendelseStatuser_senderWithoutPaaVegneAv_doesNotInterruptQueue() {
         assertThatExceptionOfType(IllegalArgumentException.class)

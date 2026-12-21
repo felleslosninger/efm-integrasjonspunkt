@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Supplier;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -61,13 +62,12 @@ class SvarUtWebServiceClient implements SvarUtClient {
      * returneres som ved et vellykket forsøk. Det er den bare hvis forsendelsen med id-en har denne meldingens
      * messageId som eksternref, og SvarUt ikke har avvist den. Ellers kan id-en tilhøre en annen melding, f.eks. med
      * samme SenderRef, og meldingen får status FEIL som før. Gir SvarUt ingen status for forsendelsen, eller feiler et
-     * oppslag, f.eks. fordi SvarUt ikke kan nås, forsøkes meldingen sendt på nytt. En SOAP-fault på et oppslag behandles
-     * av {@link SvarUtFaultInterceptor} som andre faults.
+     * oppslag, f.eks. fordi SvarUt ikke kan nås eller svarer med en SOAP-fault, forsøkes meldingen sendt på nytt.
      */
     private static String alreadyReceived(SvarUtInternalWebServiceClient client, String forsendelsesId,
                                           NextMoveOutMessage message, DuplikatForsendelseException duplikat) {
         String messageId = message.getMessageId();
-        Optional<String> svarUtId = client.getForsendelseIds(messageId).stream()
+        Optional<String> svarUtId = lookup(forsendelsesId, messageId, () -> client.getForsendelseIds(messageId)).stream()
             .filter(forsendelsesId::equalsIgnoreCase)
             .findFirst();
         if (svarUtId.isEmpty()) {
@@ -75,7 +75,8 @@ class SvarUtWebServiceClient implements SvarUtClient {
                 "no forsendelse in SvarUt with eksternref=%s has this forsendelsesid".formatted(messageId));
         }
 
-        no.difi.meldingsutveksling.ks.svarut.ws.ForsendelseStatus status = client.getForsendelseStatuser(Set.of(svarUtId.get())).stream()
+        no.difi.meldingsutveksling.ks.svarut.ws.ForsendelseStatus status = lookup(forsendelsesId, messageId,
+                () -> client.getForsendelseStatuser(Set.of(svarUtId.get()))).stream()
             .filter(s -> svarUtId.get().equalsIgnoreCase(s.getForsendelsesid()))
             .map(StatusResult::getForsendelseStatus)
             .filter(Objects::nonNull)
@@ -94,6 +95,19 @@ class SvarUtWebServiceClient implements SvarUtClient {
         log.warn("SvarUt already has forsendelse {} for messageId={} (status {}), probably from an earlier attempt where the response was lost. The message is treated as sent.",
             svarUtId.get(), messageId, status);
         return svarUtId.get();
+    }
+
+    /**
+     * {@link SvarUtFaultInterceptor} gjør noen SOAP-faults om til {@link QueueInterruptException}, som ville gitt status
+     * FEIL for en melding som kan være levert. Et oppslag som feiler slik, forsøkes i stedet på nytt med meldingen.
+     */
+    private static <T> T lookup(String forsendelsesId, String messageId, Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (QueueInterruptException e) {
+            throw new SvarUtServiceException("SvarUt reports forsendelsesid %s for messageId=%s as already in use, but the lookup of it failed. Will retry."
+                .formatted(forsendelsesId, messageId), e);
+        }
     }
 
     private static QueueInterruptException notAlreadyReceived(DuplikatForsendelseException duplikat, String forsendelsesId,

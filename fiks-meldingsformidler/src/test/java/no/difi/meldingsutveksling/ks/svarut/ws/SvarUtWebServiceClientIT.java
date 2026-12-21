@@ -8,6 +8,7 @@ import no.difi.meldingsutveksling.api.OptionalCryptoMessagePersister;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.config.FiksConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
+import no.difi.meldingsutveksling.ks.svarut.SvarUtServiceException;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.nextmove.ArkivmeldingMessage;
 import no.difi.meldingsutveksling.nextmove.BusinessMessageFile;
@@ -237,6 +238,26 @@ class SvarUtWebServiceClientIT {
         assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
             .isInstanceOf(QueueInterruptException.class)
             .hasMessageEndingWith("the forsendelse with eksternref=%s has status AVVIST in SvarUt".formatted(MESSAGE_ID));
+        assertNoEncryptionLeftWaiting();
+        verifyNoInteractions(reject);
+    }
+
+    /**
+     * En SOAP-fault som {@link SvarUtFaultInterceptor} ellers avbryter køen for, skal ikke gi status FEIL når den kommer
+     * på et oppslag. Meldingen kan være levert, så den forsøkes sendt på nytt.
+     */
+    @Test
+    void sendMessage_duplikatAndLookupFault_doesNotInterruptQueue() throws Exception {
+        stubDuplikat();
+        svarUt.stubFor(post(urlEqualTo(PATH)).withRequestBody(containing("retrieveForsendelseIdByEksternRef"))
+            .willReturn(soapFault("Ugyldig innhold - eksternRef")));
+
+        assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .isInstanceOf(SvarUtServiceException.class)
+            .isNotInstanceOf(QueueInterruptException.class)
+            .hasMessage("SvarUt reports forsendelsesid %s for messageId=%s as already in use, but the lookup of it failed. Will retry."
+                .formatted(MESSAGE_ID, MESSAGE_ID))
+            .cause().hasMessageContaining("Ugyldig innhold - eksternRef");
         assertNoEncryptionLeftWaiting();
         verifyNoInteractions(reject);
     }
