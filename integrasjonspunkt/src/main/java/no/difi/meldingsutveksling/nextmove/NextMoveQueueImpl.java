@@ -68,13 +68,8 @@ public class NextMoveQueueImpl implements NextMoveQueue {
     public EnqueueResult enqueueIncomingMessage(StandardBusinessDocument sbd,
                                                 ServiceIdentifier serviceIdentifier,
                                                 Resource asic) {
-        Optional<EnqueueResult> resultWithoutEnqueueing;
-        try {
-            resultWithoutEnqueueing = registerIfNotEnqueued(sbd, serviceIdentifier);
-        } catch (RuntimeException | Error e) {
-            readToTheEndAfterFailure(asic, e);
-            throw e;
-        }
+        // A failure leaves the ASiC to the caller, see NextMoveQueue
+        Optional<EnqueueResult> resultWithoutEnqueueing = registerIfNotEnqueued(sbd, serviceIdentifier);
         if (resultWithoutEnqueueing.isPresent()) {
             discard(sbd.getMessageId(), asic);
             return resultWithoutEnqueueing.get();
@@ -136,30 +131,15 @@ public class NextMoveQueueImpl implements NextMoveQueue {
     /**
      * Reads the ASiC of a message that is not put on the queue to the end. An ASiC may be streamed while it is created, e.g. from Fiks
      * SvarInn, and the threads creating it would wait forever for it to be read. The message is not put on the queue
-     * anyway, so a failure to read it is only logged.
+     * anyway, so a failure to read it is only logged. It is read here, and not left to the caller as after a failure,
+     * since enqueueing succeeds: a caller that then stopped what the ASiC is created from before it was read to the end,
+     * as SvarInnPackage does, would make those threads fail, and their failure would roll back what was registered.
      */
     private void discard(String messageId, Resource asic) {
         try {
             readToTheEnd(asic);
         } catch (Exception e) {
             log.warn("Reading the ASiC of message with id={} to the end failed", messageId, e);
-        }
-    }
-
-    /**
-     * Reads the ASiC to the end when enqueueing fails before it is written, for the same reason as {@link #discard}. It
-     * is read to the end and not just closed, since closing it would make a thread writing it fail with "Pipe closed"
-     * and give that to the reject of its own promise, which may be the caller's, before the failure here has reached
-     * it. A failure to read it is added to the failure of enqueueing, which is the one thrown. Should that thread fail
-     * while the ASiC is read to the end, its own failure may reach its promise first.
-     */
-    private static void readToTheEndAfterFailure(Resource asic, Throwable failure) {
-        try {
-            readToTheEnd(asic);
-        } catch (Throwable t) {
-            if (t != failure) {
-                failure.addSuppressed(t);
-            }
         }
     }
 

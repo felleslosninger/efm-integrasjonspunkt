@@ -6,7 +6,12 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.google.common.base.Throwables;
 import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.altinnv3.dpo.MessageChannelRepository;
+import no.difi.meldingsutveksling.api.ConversationService;
+import no.difi.meldingsutveksling.api.MessagePersister;
 import no.difi.meldingsutveksling.api.NextMoveQueue;
+import no.difi.meldingsutveksling.domain.sbdh.SBDService;
+import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageInRepository;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.fiks.svarinn.SvarInnPackage;
 import no.difi.meldingsutveksling.ks.svarinn.Forsendelse;
@@ -367,11 +372,48 @@ class SvarInnNextMoveForwarderTest {
     }
 
     /**
+     * With the real queue, failing as when the database is down when it looks for a duplicate. The queue leaves the
+     * ASiC to the package, which stops the download before it reads the ASiC to the end.
+     */
+    @Test
+    void accept_RealQueueFailsBeforeTheAsicIsWritten_DownloadIsStoppedBeforeTheAsicIsReadToTheEnd() throws Exception {
+        NextMoveMessageInRepository messageRepo = mock(NextMoveMessageInRepository.class);
+        target = new SvarInnNextMoveForwarder(converter, svarInnService,
+            new NextMoveQueueImpl(messageRepo, mock(ConversationService.class), mock(SBDService.class),
+                mock(MessagePersister.class), mock(TimeToLiveHelper.class), mock(ResponseStatusSender.class),
+                mock(MessageChannelRepository.class)),
+            new PromiseMaker(new SyncTaskExecutor(), transactionTemplateProvider));
+        StandardBusinessDocument sbd = mock(StandardBusinessDocument.class);
+        when(sbd.getMessageId()).thenReturn("message-id");
+        when(sbd.getType()).thenReturn("arkivmelding");
+        when(sbd.getAny()).thenReturn(new ArkivmeldingMessage());
+        RuntimeException failure = new DataAccessResourceFailureException("Database unavailable");
+        when(converter.convert(eq(forsendelse), any()))
+            .thenAnswer(invocation -> streamedPackage(invocation.getArgument(1), LARGE_FORSENDELSE, sbd));
+        when(messageRepo.findByMessageId("message-id")).thenAnswer(invocation -> {
+            waitUntilTheThreadWritingTheAsicWaitsForAReader(WHAT_A_PIPE_HOLDS);
+            throw failure;
+        });
+
+        var thrown = assertThrows(PromiseRuntimeException.class, () -> target.accept(forsendelse));
+
+        assertThat(threadWritingTheAsicDidNotWait.get()).isNull();
+        assertSame(failure, thrown.getCause());
+        assertThreadsCreatingTheAsicHaveFinished();
+        assertThat(writtenToTheAsic.get()).isLessThan(LARGE_FORSENDELSE);
+        verify(svarInnService, never()).confirmMessage(any());
+    }
+
+    private SvarInnPackage streamedPackage(Reject reject, int size) {
+        return streamedPackage(reject, size, mock(StandardBusinessDocument.class));
+    }
+
+    /**
      * Like the encrypted ASiC from SvarInnNextMoveConverter: written by another thread while the forsendelse is
      * downloaded, and that thread rejects its failures to the caller's promise. Closing the package closes the download,
      * and the thread then fails the next time it would read from it.
      */
-    private SvarInnPackage streamedPackage(Reject reject, int size) {
+    private SvarInnPackage streamedPackage(Reject reject, int size, StandardBusinessDocument sbd) {
         AtomicBoolean downloadClosed = new AtomicBoolean();
         Reject recordingReject = t -> {
             rejectedByAsicWriter.add(t);
@@ -394,8 +436,7 @@ class SvarInnNextMoveForwarderTest {
                 throw new UncheckedIOException(e);
             }
         }, recordingReject);
-        return new SvarInnPackage(mock(StandardBusinessDocument.class), new PipeResource(asic, "Encrypted ASiC-E"),
-            () -> downloadClosed.set(true));
+        return new SvarInnPackage(sbd, new PipeResource(asic, "Encrypted ASiC-E"), () -> downloadClosed.set(true));
     }
 
     private static Resource asic() {
