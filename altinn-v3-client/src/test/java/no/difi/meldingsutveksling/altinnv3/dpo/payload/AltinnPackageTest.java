@@ -102,7 +102,8 @@ class AltinnPackageTest {
             .map(name -> new File(TMP_FILES, name))
             .filter(file -> {
                 try {
-                    return Arrays.equals(Files.readAllBytes(file.toPath()), asic);
+                    // Only a file of the same size is read, so a large file of another process is not
+                    return file.length() == asic.length && Arrays.equals(Files.readAllBytes(file.toPath()), asic);
                 } catch (IOException e) {
                     // Deleted or still being written by another process
                     return false;

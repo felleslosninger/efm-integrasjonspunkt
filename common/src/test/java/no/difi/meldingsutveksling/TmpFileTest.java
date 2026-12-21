@@ -61,7 +61,8 @@ public class TmpFileTest {
         File[] all = dir.listFiles(File::isFile);
         for (File file : all == null ? new File[0] : all) {
             try {
-                if (Arrays.equals(Files.readAllBytes(file.toPath()), content)) {
+                // Only a file of the same size is read, so a large file of another process is not
+                if (file.length() == content.length && Arrays.equals(Files.readAllBytes(file.toPath()), content)) {
                     files.add(file);
                 }
             } catch (IOException e) {
