@@ -39,6 +39,7 @@ import org.w3c.dom.Node;
 
 import jakarta.xml.bind.JAXBException;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +50,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -426,6 +428,61 @@ class SvarInnNextMoveConverterTest {
         converted.close();
 
         assertTrue(downloadClosed.get());
+    }
+
+    private Arkivmelding captureArkivmelding() throws JAXBException {
+        ArgumentCaptor<Arkivmelding> captor = ArgumentCaptor.forClass(Arkivmelding.class);
+        verify(arkivmeldingUtilMock).marshalArkivmelding(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void convert_Journaldato_IsInterpretedAsMillis() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournaldato("1220227200");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("1970-01-15T03:57:07.200+01:00", captureJournalpost().getJournaldato().toString());
+    }
+
+    @Test
+    void convert_DokumentetsDato_GivesTidspunktAtStartOfDay() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setDokumentetsDato("1220227200");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("1970-01-15T00:00:00+01:00", captureArkivmelding().getTidspunkt().toString());
+    }
+
+    @Test
+    void convert_BlankJournaldato_IsNow() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournaldato(" ");
+
+        Instant before = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        target.convert(svarInnPackage, reject);
+        Instant after = Instant.now();
+
+        var journaldato = captureJournalpost().getJournaldato();
+        assertNowWithMillis(journaldato, before, after);
+    }
+
+    @Test
+    void convert_BlankDokumentetsDato_GivesTidspunktNowNotStartOfDay() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setDokumentetsDato("");
+
+        Instant before = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        target.convert(svarInnPackage, reject);
+        Instant after = Instant.now();
+
+        assertNowWithMillis(captureArkivmelding().getTidspunkt(), before, after);
+    }
+
+    private static void assertNowWithMillis(javax.xml.datatype.XMLGregorianCalendar value, Instant before, Instant after) {
+        Instant actual = value.toGregorianCalendar().toInstant();
+        assertFalse(actual.isBefore(before), actual + " is before " + before);
+        assertFalse(actual.isAfter(after), actual + " is after " + after);
+        assertTrue(value.toString().matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}.*"), value.toString());
+        assertNotEquals(javax.xml.datatype.DatatypeConstants.FIELD_UNDEFINED, value.getTimezone());
     }
 
     private List<String> captureVirksomhetsspesifikkeMetadata() throws JAXBException {
