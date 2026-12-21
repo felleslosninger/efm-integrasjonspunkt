@@ -12,8 +12,10 @@ import org.springframework.ws.test.client.RequestMatchers;
 import org.springframework.xml.transform.StringSource;
 
 import java.util.List;
+import java.util.Locale;
 
 import static org.springframework.ws.test.client.RequestMatchers.connectionTo;
+import static org.springframework.ws.test.client.ResponseCreators.withClientOrSenderFault;
 import static org.springframework.ws.test.client.ResponseCreators.withPayload;
 
 @RequiredArgsConstructor
@@ -54,5 +56,12 @@ public class MockWebServiceSteps {
         getServer().expect(connectionTo(uri))
             .andExpect(RequestMatchers.xpath("//*[local-name()='" + root + "']").exists())
             .andRespond(withPayload(new StringSource(responsePayload)));
+    }
+
+    @And("^a SOAP request to \"([^\"]*)\" with element \"([^\"]*)\" will respond with the SOAP fault \"([^\"]*)\"$")
+    public void aSOAPRequestToWithRootElementWillRespondWithFault(String uri, String root, String faultReason) {
+        getServer().expect(connectionTo(uri))
+            .andExpect(RequestMatchers.xpath("//*[local-name()='" + root + "']").exists())
+            .andRespond(withClientOrSenderFault(faultReason, Locale.forLanguageTag("no")));
     }
 }

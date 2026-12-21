@@ -22,6 +22,7 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
@@ -29,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -84,6 +86,32 @@ class SvarUtServiceTest {
         svarUtService.send(message);
 
         assertThat(savedMapping().getForsendelseId()).isEqualTo(MESSAGE_ID);
+    }
+
+    /**
+     * Et tidligere forsøk lagret id-en, men feilet før status SENDT ble registrert. SvarUt svarer «Duplikat» på det nye
+     * forsøket, og klienten returnerer samme id. Den skal ikke lagres på nytt, siden messageId er unik.
+     */
+    @Test
+    void send_forsendelseIdAlreadySaved_doesNotSaveItAgain() {
+        given(forsendelseIdRepository.findByMessageId(MESSAGE_ID)).willReturn(Optional.of(new ForsendelseIdEntry(MESSAGE_ID, MESSAGE_ID)));
+        given(svarUtClient.sendMessage(eq(MESSAGE_ID), any(), any(), any())).willReturn(MESSAGE_ID);
+
+        svarUtService.send(message);
+
+        verify(forsendelseIdRepository, never()).save(any());
+    }
+
+    @Test
+    void send_otherForsendelseIdAlreadySaved_updatesIt() {
+        ForsendelseIdEntry existing = new ForsendelseIdEntry(MESSAGE_ID, "gammel-id");
+        given(forsendelseIdRepository.findByMessageId(MESSAGE_ID)).willReturn(Optional.of(existing));
+        given(svarUtClient.sendMessage(eq(MESSAGE_ID), any(), any(), any())).willReturn(MESSAGE_ID);
+
+        svarUtService.send(message);
+
+        assertThat(savedMapping()).isSameAs(existing);
+        assertThat(existing.getForsendelseId()).isEqualTo(MESSAGE_ID);
     }
 
     /**

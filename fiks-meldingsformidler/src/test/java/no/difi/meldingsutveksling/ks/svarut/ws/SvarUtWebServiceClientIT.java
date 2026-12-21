@@ -1,5 +1,6 @@
 package no.difi.meldingsutveksling.ks.svarut.ws;
 
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.ServiceIdentifier;
@@ -43,8 +44,10 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
@@ -179,23 +182,106 @@ class SvarUtWebServiceClientIT {
      */
     @Test
     void sendMessage_soapFault_failsWithTheFault() throws Exception {
-        svarUt.stubFor(post(urlEqualTo(PATH)).willReturn(aResponse().withStatus(500)
+        svarUt.stubFor(post(urlEqualTo(PATH)).willReturn(soapFault("Ugyldig innhold - mottaker mangler")));
+
+        assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .isInstanceOf(QueueInterruptException.class)
+            .hasMessageContaining("Ugyldig innhold - mottaker mangler");
+        assertNoEncryptionLeftWaiting();
+        verifyNoInteractions(reject);
+    }
+
+    /**
+     * Svaret på et tidligere forsøk gikk tapt etter at SvarUt tok imot forsendelsen, så SvarUt svarer «Duplikat» på
+     * dette. Forsendelsen med id-en har meldingens messageId som eksternref, og er mottatt, så meldingen er sendt.
+     */
+    @Test
+    void sendMessage_duplikatOfForsendelseForThisMessage_returnsItsId() throws Exception {
+        stubDuplikat();
+        stubForsendelseIds(MESSAGE_ID);
+        stubStatus(MESSAGE_ID, "MOTTATT");
+
+        String result = client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject);
+
+        assertThat(result).isEqualTo(MESSAGE_ID);
+        svarUt.verify(postRequestedFor(urlEqualTo(PATH)).withRequestBody(containing("<eksternRef>%s</eksternRef>".formatted(MESSAGE_ID))));
+        svarUt.verify(postRequestedFor(urlEqualTo(PATH)).withRequestBody(containing("<forsendelseider>%s</forsendelseider>".formatted(MESSAGE_ID))));
+        assertNoEncryptionLeftWaiting();
+        verifyNoInteractions(reject);
+    }
+
+    /**
+     * Id-en tilhører en annen melding, f.eks. fordi klienten har brukt samme SenderRef for flere meldinger. Meldingen
+     * får status FEIL som før.
+     */
+    @Test
+    void sendMessage_duplikatOfForsendelseForAnotherMessage_failsWithTheFault() throws Exception {
+        stubDuplikat();
+        stubForsendelseIds();
+
+        assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .isInstanceOf(QueueInterruptException.class)
+            .hasMessageContaining("Duplikat - Forsendelsesid %s er allerede i bruk.".formatted(MESSAGE_ID))
+            .hasMessageEndingWith("no forsendelse in SvarUt with eksternref=%s has this forsendelsesid".formatted(MESSAGE_ID));
+        svarUt.verify(0, postRequestedFor(urlEqualTo(PATH)).withRequestBody(containing("retrieveForsendelseStatuser")));
+        assertNoEncryptionLeftWaiting();
+        verifyNoInteractions(reject);
+    }
+
+    @Test
+    void sendMessage_duplikatOfForsendelseRejectedBySvarUt_failsWithTheFault() throws Exception {
+        stubDuplikat();
+        stubForsendelseIds(MESSAGE_ID);
+        stubStatus(MESSAGE_ID, "AVVIST");
+
+        assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
+            .isInstanceOf(QueueInterruptException.class)
+            .hasMessageEndingWith("the forsendelse with eksternref=%s has status AVVIST in SvarUt".formatted(MESSAGE_ID));
+        assertNoEncryptionLeftWaiting();
+        verifyNoInteractions(reject);
+    }
+
+    private static void stubDuplikat() {
+        svarUt.stubFor(post(urlEqualTo(PATH)).withRequestBody(containing("sendForsendelseMedId"))
+            .willReturn(soapFault("Duplikat - Forsendelsesid %s er allerede i bruk.".formatted(MESSAGE_ID))));
+    }
+
+    private static void stubForsendelseIds(String... forsendelseIds) {
+        svarUt.stubFor(post(urlEqualTo(PATH)).withRequestBody(containing("retrieveForsendelseIdByEksternRef"))
+            .willReturn(soapResponse("""
+                <ns:retrieveForsendelseIdByEksternRefResponse xmlns:ns="http://www.ks.no/svarut/servicesV9">%s</ns:retrieveForsendelseIdByEksternRefResponse>"""
+                .formatted(Arrays.stream(forsendelseIds).map("<return>%s</return>"::formatted).collect(Collectors.joining())))));
+    }
+
+    private static void stubStatus(String forsendelseId, String status) {
+        svarUt.stubFor(post(urlEqualTo(PATH)).withRequestBody(containing("retrieveForsendelseStatuser"))
+            .willReturn(soapResponse("""
+                <ns:retrieveForsendelseStatuserResponse xmlns:ns="http://www.ks.no/svarut/servicesV9">
+                  <return><forsendelseStatus>%s</forsendelseStatus><forsendelsesid>%s</forsendelsesid></return>
+                </ns:retrieveForsendelseStatuserResponse>""".formatted(status, forsendelseId))));
+    }
+
+    private static ResponseDefinitionBuilder soapFault(String reason) {
+        return aResponse().withStatus(500)
             .withHeader("Content-Type", "application/soap+xml; charset=utf-8")
             .withBody("""
                 <env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">
                   <env:Body>
                     <env:Fault>
-                      <env:Code><env:Value>env:Receiver</env:Value></env:Code>
-                      <env:Reason><env:Text xml:lang="no">Duplikat forsendelse</env:Text></env:Reason>
+                      <env:Code><env:Value>env:Sender</env:Value></env:Code>
+                      <env:Reason><env:Text xml:lang="no">%s</env:Text></env:Reason>
                     </env:Fault>
                   </env:Body>
-                </env:Envelope>""")));
+                </env:Envelope>""".formatted(reason));
+    }
 
-        assertThatThrownBy(() -> client(svarUt.baseUrl()).sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject))
-            .isInstanceOf(QueueInterruptException.class)
-            .hasMessageContaining("Duplikat forsendelse");
-        assertNoEncryptionLeftWaiting();
-        verifyNoInteractions(reject);
+    private static ResponseDefinitionBuilder soapResponse(String payload) {
+        return aResponse().withStatus(200)
+            .withHeader("Content-Type", "application/soap+xml; charset=utf-8")
+            .withBody("""
+                <env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">
+                  <env:Body>%s</env:Body>
+                </env:Envelope>""".formatted(payload));
     }
 
     /**
