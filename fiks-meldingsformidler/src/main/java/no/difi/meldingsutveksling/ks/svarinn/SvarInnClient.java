@@ -8,6 +8,7 @@ import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.io.input.AutoCloseInputStream;
+import org.apache.hc.core5.http.io.EofSensorInputStream;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.http.HttpEntity;
@@ -84,12 +85,15 @@ public class SvarInnClient {
 
     /**
      * The file is downloaded in another thread, which holds a connection from the pool until the whole file is written
-     * to the returned stream. The caller must close the stream, also when it stops reading before the end: then writing
-     * to the stream fails, the rest of the response is read and discarded (RestTemplate does that when the response is
-     * closed), and the connection is released. Without that, the download waits for a reader forever, since the thread
-     * that read last is a pool thread that lives on, and when the pool runs out of connections, every request to SvarInn
-     * waits for one and fails. A download that fails since the stream was closed is not reported to reject, so the
-     * failure that made the caller stop is the one that is reported.
+     * to the returned stream. The caller must close the stream, also when it stops reading before the end: then the next
+     * write to the stream fails, and the connection is closed without reading the rest of the response, and released,
+     * see {@link #abort}. Without that, the download waits for a reader forever, since the thread that read last is a
+     * pool thread that lives on, and when the pool runs out of connections, every request to SvarInn waits for one and
+     * fails. A download that fails since the stream was closed is not reported to reject, so the failure that made the
+     * caller stop is the one that is reported.
+     * <p>
+     * The download only sees that the stream is closed when it writes. If it is waiting for SvarInn to send more at that
+     * moment, it holds the connection until SvarInn does, or until the read timeout.
      * <p>
      * If the download fails by itself, the failure is given to reject, and reading the stream fails with an IOException
      * where the end would have been, so a cut-off file is never read as a whole one.
@@ -118,10 +122,18 @@ public class SvarInnClient {
                                         props.getFiks().getInn().getPassword(),
                                         UTF_8);
                             }
+                            // A zip gets no smaller, and a decompressed response cannot be aborted, see abort
+                            request.getHeaders().set(HttpHeaders.ACCEPT_ENCODING, "identity");
                         }, response -> {
-                            InputStream body = new AutoCloseInputStream(response.getBody());
-                            int bytes = IOUtils.copy(body, inlet);
-                            log.info("File for forsendelse {} was downloaded ({} bytes)", forsendelse.getId(), bytes);
+                            InputStream content = response.getBody();
+                            try {
+                                int bytes = IOUtils.copy(new AutoCloseInputStream(content), inlet);
+                                log.info("File for forsendelse {} was downloaded ({} bytes)", forsendelse.getId(), bytes);
+                            } catch (IOException | RuntimeException e) {
+                                // Reading failed, or writing did, since the reader is gone: either way the rest is not wanted
+                                abort(forsendelse, content);
+                                throw e;
+                            }
                             return null;
                         }), rejectUnlessClosedByReader
         ).outlet();
@@ -133,6 +145,25 @@ public class SvarInnClient {
                 super.close();
             }
         };
+    }
+
+    /**
+     * Closes the connection without reading the rest of the response, and gives its place in the pool back. When the
+     * response is closed, RestTemplate reads the rest of it so the connection can be used again, which takes as long as
+     * the rest takes to arrive, and a response that never ends would hold the connection and the thread. The download
+     * only stops early when it failed, or receiving the file did, so a new connection next time costs little.
+     */
+    private static void abort(Forsendelse forsendelse, InputStream content) {
+        // The content of a response from HttpClient, unless it is decompressed
+        if (content instanceof EofSensorInputStream sensor) {
+            try {
+                sensor.abort();
+            } catch (IOException e) {
+                log.debug("Could not abort the download of forsendelse {}", forsendelse.getId(), e);
+            }
+        } else {
+            log.warn("Could not abort the download of forsendelse {}, so the rest of it is read", forsendelse.getId());
+        }
     }
 
     /**
