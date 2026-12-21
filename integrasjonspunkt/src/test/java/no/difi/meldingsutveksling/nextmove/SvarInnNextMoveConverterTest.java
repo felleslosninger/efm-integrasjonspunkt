@@ -32,8 +32,15 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionManager;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 
@@ -425,6 +432,34 @@ class SvarInnNextMoveConverterTest {
         assertFalse(downloadClosed.get());
         converted.close();
 
+        assertTrue(downloadClosed.get());
+    }
+
+    /**
+     * Proxied as Spring proxies the bean, and called without a transaction, as when the promise has no transaction
+     * template. A transaction that failed to commit after convert had returned would lose the package, and with it the
+     * download and the threads creating the asic, which only closing the package ends.
+     */
+    @Test
+    void convert_InATransactionProxy_DoesNotStartATransactionThatCouldLoseThePackage() {
+        AtomicBoolean downloadClosed = new AtomicBoolean();
+        when(svarInnServiceMock.getAttachments(any(), any()))
+            .thenReturn(Stream.<Document>empty().onClose(() -> downloadClosed.set(true)));
+        PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
+        lenient().when(transactionManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        lenient().doThrow(new TransactionSystemException("Could not commit JPA transaction"))
+            .when(transactionManager).commit(any());
+        ProxyFactory proxyFactory = new ProxyFactory(target);
+        proxyFactory.setProxyTargetClass(true);
+        proxyFactory.addAdvice(new TransactionInterceptor((TransactionManager) transactionManager,
+            new AnnotationTransactionAttributeSource()));
+        SvarInnNextMoveConverter proxied = (SvarInnNextMoveConverter) proxyFactory.getProxy();
+
+        SvarInnPackage converted = assertDoesNotThrow(() -> proxied.convert(svarInnPackage, reject));
+
+        verifyNoInteractions(transactionManager);
+        assertFalse(downloadClosed.get());
+        converted.close();
         assertTrue(downloadClosed.get());
     }
 
