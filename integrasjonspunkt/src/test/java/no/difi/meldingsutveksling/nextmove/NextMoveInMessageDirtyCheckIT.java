@@ -3,6 +3,7 @@ package no.difi.meldingsutveksling.nextmove;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.domain.BusinessMessage;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.nextmove.v2.JacksonTestConfig;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageInRepository;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.OffsetDateTime;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static no.difi.meldingsutveksling.nextmove.StandardBusinessDocumentTestData.ARKIVMELDING_SBD;
@@ -69,7 +71,39 @@ class NextMoveInMessageDirtyCheckIT {
             Arguments.of(DIGITAL_DPV_SBD),
             Arguments.of(DPI_PRINT_SBD),
             Arguments.of(INNSYNSKRAV_SBD),
-            Arguments.of(PUBLISERING_SBD));
+            Arguments.of(PUBLISERING_SBD),
+            Arguments.of(kvitteringSbd("arkivmelding_kvittering", "urn:no:difi:arkivmelding:xsd::arkivmelding_kvittering",
+                withStatuses(new ArkivmeldingKvitteringMessage().setReceiptType("OK")))),
+            Arguments.of(kvitteringSbd("dialogmelding_kvittering", "urn:no:difi:helse:xsd::dialogmelding_kvittering",
+                withStatuses(new DialogmeldingKvitteringMessage().setStatus(DialogmeldingKvitteringStatus.REJECTED)))));
+    }
+
+    /**
+     * Receipts hold their statuses in a set, and the statuses all have the same hashCode. In a HashSet with this many
+     * of them the order is not kept when the set is copied, so the JSON of Hibernate's copy came out in another order.
+     */
+    private static final int STATUSES = 20;
+
+    private static ArkivmeldingKvitteringMessage withStatuses(ArkivmeldingKvitteringMessage message) {
+        IntStream.range(0, STATUSES).forEach(i -> message.addMessage(status(i)));
+        return message;
+    }
+
+    private static DialogmeldingKvitteringMessage withStatuses(DialogmeldingKvitteringMessage message) {
+        IntStream.range(0, STATUSES).forEach(i -> message.addMessage(status(i)));
+        return message;
+    }
+
+    private static KvitteringStatusMessage status(int i) {
+        return new KvitteringStatusMessage().setCode("E" + i).setText("Status " + i);
+    }
+
+    private static StandardBusinessDocument kvitteringSbd(String type, String standard, BusinessMessage message) {
+        return StandardBusinessDocumentTestData.createSbd(new StandardBusinessDocumentTestData.MessageData()
+            .setProcess("urn:no:difi:profile:arkivmelding:response:ver1.0")
+            .setStandard(standard)
+            .setType(type)
+            .setBusinessMessage(message));
     }
 
     @ParameterizedTest
