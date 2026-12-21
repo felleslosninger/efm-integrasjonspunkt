@@ -33,11 +33,13 @@ import no.difi.move.common.dokumentpakking.CreateCMSDocument;
 import no.difi.move.common.io.pipe.PipeResource;
 import no.difi.move.common.io.pipe.Plumber;
 import no.difi.move.common.io.pipe.Reject;
+import no.ks.fiks.svarut.forsendelse.status.model.v3.ForsendelseStatus.Status;
 import no.ks.svarut.klient.SvarUtKlientException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.ByteArrayResource;
@@ -54,9 +56,11 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -68,6 +72,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
@@ -134,6 +139,10 @@ class SvarUtRestClientIT {
         given(serviceRegistry.getInfoRecord(RECEIVER)).willReturn(new InfoRecord(RECEIVER, "Mottaker kommune", new EntityType("Organisasjonsledd", "ORGL"),
             new BrregPostadresse("Mottakervegen 1", "5000", "Bergen", "Norge")));
 
+        // Ingen forsendelse fra et tidligere forsøk, med mindre testen sier noe annet
+        wireMock.stubFor(get(urlPathMatching("/api/v2/kontoer/[^/]+/forsendelser"))
+            .willReturn(okJson("{\"forsendelseIds\": []}")));
+
         SvarUtRestConfiguration config = new SvarUtRestConfiguration(properties);
         ClientContext clientContext = config.clientContext(config.svarUtRestAccounts());
         var authenticationStrategy = config.integrasjonspunktAuthenticationStrategy(clientContext, getSvarUtMaskinportenToken);
@@ -177,6 +186,251 @@ class SvarUtRestClientIT {
         assertThat(vedlegg.getHeader("Content-Disposition").firstValue()).contains("filename=\"vedlegg.txt\"");
         assertThat(vedlegg.getHeader("Content-Type").firstValue()).isEqualTo("text/plain");
         assertThat(vedlegg.getBody().asString()).isEqualTo("TXT-innhold");
+    }
+
+    @Test
+    void sendMessage_noEarlierForsendelse_looksUpEksternRefBeforeSending() {
+        UUID forsendelseId = UUID.randomUUID();
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+
+        String result = client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(forsendelseId.toString());
+        wireMock.verify(1, getRequestedFor(urlEqualTo(eksternRefPath(KONTO_ID)))
+            .withHeader("Authorization", equalTo("Bearer maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("integrasjon-id")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo(statusPath(KONTO_ID))));
+        wireMock.verify(1, postRequestedFor(urlEqualTo(sendPath())));
+        // Oppslaget kommer før sendingen. getAllServeEvents har den siste først.
+        assertThat(wireMock.getAllServeEvents()).extracting(e -> e.getRequest().getUrl())
+            .containsExactly(sendPath(), eksternRefPath(KONTO_ID));
+    }
+
+    /**
+     * Svaret på et tidligere forsøk gikk tapt etter at SvarUt tok imot forsendelsen. Over REST lager SvarUt en ny
+     * forsendelse for hvert forsøk, så et nytt forsøk ville gitt mottakeren forsendelsen to ganger.
+     */
+    @ParameterizedTest
+    @EnumSource(value = Status.class, mode = EnumSource.Mode.EXCLUDE, names = {"AVVIST", "FEILET_UNDER_MOTTAK", "IKKE_LEVERT", "SLETTET"})
+    void sendMessage_earlierForsendelseReceived_returnsItsIdWithoutSending(Status status) {
+        UUID earlier = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, earlier);
+        stubStatuser(KONTO_ID, "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"%s\"}".formatted(earlier, status.getValue()));
+        Reject reject = mock(Reject.class);
+
+        String result = client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), reject);
+
+        assertThat(result).isEqualTo(earlier.toString());
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+        wireMock.verify(postRequestedFor(urlEqualTo(statusPath(KONTO_ID)))
+            .withRequestBody(equalToJson("{\"id\": [\"%s\"]}".formatted(earlier))));
+        verifyNoInteractions(createCMSDocument, reject);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AVVIST", "FEILET_UNDER_MOTTAK", "IKKE_LEVERT", "SLETTET"})
+    void sendMessage_earlierForsendelseNotReceived_sendsAgain(String status) {
+        UUID earlier = UUID.randomUUID();
+        UUID forsendelseId = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, earlier);
+        stubStatuser(KONTO_ID, "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"%s\"}".formatted(earlier, status));
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+
+        String result = client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(forsendelseId.toString());
+        wireMock.verify(1, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    @Test
+    void sendMessage_severalEarlierForsendelser_returnsTheOneReceived() {
+        UUID avvist = UUID.randomUUID();
+        UUID mottatt = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, avvist, mottatt);
+        stubStatuser(KONTO_ID,
+            "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"AVVIST\"}".formatted(avvist),
+            "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:05:00+01:00\", \"status\": \"MOTTATT\"}".formatted(mottatt));
+
+        String result = client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(mottatt.toString());
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    /**
+     * SvarUt har en forsendelse med meldingens messageId, men sier ikke om den er tatt imot. Den kan være levert, så
+     * meldingen sendes ikke, men forsøkes på nytt.
+     */
+    @Test
+    void sendMessage_earlierForsendelseWithoutStatus_failsSoThatItIsRetried() {
+        UUID earlier = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, earlier);
+        stubStatuser(KONTO_ID);
+
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .isNotInstanceOf(QueueInterruptException.class)
+            .withMessageContaining(earlier.toString());
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+        verifyNoInteractions(createCMSDocument);
+    }
+
+    @Test
+    void sendMessage_statusLookupFails_failsSoThatItIsRetried() {
+        stubEksternRef(KONTO_ID, UUID.randomUUID());
+        wireMock.stubFor(post(statusPath(KONTO_ID))
+            .willReturn(aResponse()
+                .withStatus(503)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"status\": 503, \"message\": \"Prøv igjen senere\"}")));
+
+        assertThatExceptionOfType(SvarUtKlientException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)));
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    /**
+     * Kan ikke oppslaget brukes, f.eks. fordi integrasjonen ikke har tilgang til det, skal det ikke stoppe sendingen.
+     * Meldingen sendes som før sjekken kom.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {400, 403, 404})
+    void sendMessage_eksternRefLookupUnavailable_sendsAnyway(int status) {
+        UUID forsendelseId = UUID.randomUUID();
+        stubEksternRefError(aResponse()
+            .withStatus(status)
+            .withHeader("Content-Type", "application/json")
+            .withBody("{\"status\": %d, \"message\": \"Feil\"}".formatted(status)));
+        wireMock.stubFor(post(sendPath())
+            .willReturn(okJson("{\"id\":\"%s\"}".formatted(forsendelseId))));
+
+        String result = client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(forsendelseId.toString());
+        wireMock.verify(1, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    /**
+     * SvarUt kan ha tatt imot et tidligere forsøk selv om oppslaget feiler, f.eks. når SvarUt er overbelastet. Meldingen
+     * sendes ikke, men forsøkes på nytt.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {401, 429, 500, 503})
+    void sendMessage_eksternRefLookupFails_failsSoThatItIsRetried(int status) {
+        stubEksternRefError(aResponse()
+            .withStatus(status)
+            .withHeader("Content-Type", "application/json")
+            // Jetty krever WWW-Authenticate ved 401
+            .withHeader("WWW-Authenticate", "Bearer")
+            .withBody("{\"status\": %d, \"message\": \"Prøv igjen senere\"}".formatted(status)));
+
+        assertThatExceptionOfType(SvarUtKlientException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .isNotInstanceOf(QueueInterruptException.class);
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+        verifyNoInteractions(createCMSDocument);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "{\"uventet\": true}"})
+    void sendMessage_eksternRefLookupFailsWithoutStatusInBody_failsSoThatItIsRetried(String body) {
+        stubEksternRefError(aResponse()
+            .withStatus(502)
+            .withBody(body));
+
+        assertThatExceptionOfType(SvarUtKlientException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .satisfies(e -> assertThat(e.getErrorMessage().getStatus()).isNull());
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    @Test
+    void sendMessage_eksternRefLookupFailsWithHtml_failsSoThatItIsRetried() {
+        stubEksternRefError(aResponse()
+            .withStatus(502)
+            .withHeader("Content-Type", "text/html")
+            .withBody("<html><body>502 Bad Gateway</body></html>"));
+
+        assertThatExceptionOfType(RuntimeException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessageContaining("Uventet feil")
+            .withMessageContaining("502 Bad Gateway")
+            .isNotInstanceOf(QueueInterruptException.class);
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    @Test
+    void sendMessage_earlierForsendelseNotReceivedAndOneWithoutStatus_failsSoThatItIsRetried() {
+        UUID avvist = UUID.randomUUID();
+        UUID utenStatus = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, avvist, utenStatus);
+        stubStatuser(KONTO_ID, "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"AVVIST\"}".formatted(avvist));
+
+        assertThatExceptionOfType(SvarUtServiceException.class)
+            .isThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .withMessageContaining(utenStatus.toString())
+            .withMessageNotContaining(avvist.toString());
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    /**
+     * En status som SvarUt-klienten ikke kjenner, kan bety at forsendelsen er tatt imot. Meldingen sendes ikke.
+     */
+    @Test
+    void sendMessage_earlierForsendelseWithUnknownStatus_failsWithoutSending() {
+        UUID earlier = UUID.randomUUID();
+        stubEksternRef(KONTO_ID, earlier);
+        stubStatuser(KONTO_ID, "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"NY_STATUS\"}".formatted(earlier));
+
+        // Jackson-feilen er en sjekket IOException som Kotlin-klienten kaster videre
+        assertThatThrownBy(() -> client.sendMessage(MESSAGE_ID, message(), mock(X509Certificate.class), mock(Reject.class)))
+            .hasMessageContaining("NY_STATUS")
+            .isNotInstanceOf(QueueInterruptException.class);
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath())));
+    }
+
+    private static void stubEksternRefError(com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder response) {
+        wireMock.stubFor(get(urlPathEqualTo("/api/v2/kontoer/%s/forsendelser".formatted(KONTO_ID)))
+            .willReturn(response));
+    }
+
+    @Test
+    void sendMessage_onBehalfOf_looksUpEksternRefInTheirKonto() {
+        UUID earlier = UUID.randomUUID();
+        stubEksternRef(ON_BEHALF_OF_KONTO_ID, earlier);
+        stubStatuser(ON_BEHALF_OF_KONTO_ID, "{\"id\": \"%s\", \"sisteStatusEndring\": \"2026-12-21T09:00:00+01:00\", \"status\": \"MOTTATT\"}".formatted(earlier));
+
+        String result = client.sendMessage(MESSAGE_ID, message(ON_BEHALF_OF), mock(X509Certificate.class), mock(Reject.class));
+
+        assertThat(result).isEqualTo(earlier.toString());
+        wireMock.verify(getRequestedFor(urlEqualTo(eksternRefPath(ON_BEHALF_OF_KONTO_ID)))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token"))
+            .withHeader("IntegrasjonId", equalTo("annen-integrasjon-id")));
+        wireMock.verify(postRequestedFor(urlEqualTo(statusPath(ON_BEHALF_OF_KONTO_ID)))
+            .withHeader("Authorization", equalTo("Bearer delegert-maskinporten-token")));
+        wireMock.verify(0, postRequestedFor(urlEqualTo(sendPath(ON_BEHALF_OF_KONTO_ID))));
+    }
+
+    private static void stubEksternRef(UUID kontoId, UUID... forsendelseIds) {
+        wireMock.stubFor(get(urlEqualTo(eksternRefPath(kontoId)))
+            .willReturn(okJson("{\"forsendelseIds\": [%s]}".formatted(Arrays.stream(forsendelseIds)
+                .map(id -> "\"" + id + "\"")
+                .collect(Collectors.joining(", "))))));
+    }
+
+    private static void stubStatuser(UUID kontoId, String... statuser) {
+        wireMock.stubFor(post(statusPath(kontoId))
+            .willReturn(okJson("{\"statuser\": [%s]}".formatted(String.join(", ", statuser)))));
+    }
+
+    private static String eksternRefPath(UUID kontoId) {
+        return "/api/v2/kontoer/%s/forsendelser?eksternRef=%s".formatted(kontoId, MESSAGE_ID);
+    }
+
+    private static String statusPath(UUID kontoId) {
+        return "/api/v3/kontoer/%s/forsendelser/status/sok".formatted(kontoId);
     }
 
     /**

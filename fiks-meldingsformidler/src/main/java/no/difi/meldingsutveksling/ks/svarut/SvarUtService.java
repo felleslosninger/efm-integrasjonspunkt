@@ -52,9 +52,26 @@ public class SvarUtService {
             // SOAP sends forsendelseId with the forsendelse and returns it. REST does not send it: SvarUt assigns the
             // forsendelse an id of its own, which is the one status polling must use.
             String svarUtForsendelseId = svarUtClient.sendMessage(forsendelseId, message, toX509Certificate(serviceRecord.getPemCertificate()), reject);
-            saveForsendelseIdMapping(message.getMessageId(), isNullOrEmpty(svarUtForsendelseId) ? forsendelseId : svarUtForsendelseId);
+            saveOrUpdateForsendelseIdMapping(message.getMessageId(), isNullOrEmpty(svarUtForsendelseId) ? forsendelseId : svarUtForsendelseId);
             return null;
         }).await();
+    }
+
+    /**
+     * Et tidligere forsøk kan ha lagret id-en før det feilet, f.eks. når status SENDT ikke ble registrert. SvarUt svarer
+     * da «Duplikat» på det nye forsøket, og id-en som allerede er lagret, skal ikke gi brudd på unik messageId.
+     */
+    private void saveOrUpdateForsendelseIdMapping(String messageId, String forsendelseId) {
+        if (isNullOrEmpty(forsendelseId)) {
+            return;
+        }
+        forsendelseIdRepository.findByMessageId(messageId).ifPresentOrElse(entry -> {
+            if (!forsendelseId.equals(entry.getForsendelseId())) {
+                log.debug("Updating mapping for messageId={} -> forsendelseId={}", messageId, forsendelseId);
+                entry.setForsendelseId(forsendelseId);
+                forsendelseIdRepository.save(entry);
+            }
+        }, () -> saveForsendelseIdMapping(messageId, forsendelseId));
     }
 
     private String getForsendelseId(NextMoveOutMessage message) {
