@@ -4,6 +4,8 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.domain.BusinessMessage;
+import no.difi.meldingsutveksling.domain.sbdh.BusinessScope;
+import no.difi.meldingsutveksling.domain.sbdh.Scope;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.nextmove.v2.JacksonTestConfig;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageInRepository;
@@ -40,8 +42,8 @@ import static org.springframework.transaction.annotation.Propagation.NOT_SUPPORT
 /**
  * Reading a NextMoveInMessage in a read-write transaction must not write it back on commit.
  * <p>
- * It did: Hibernate saw the sbd column as changed on every read, because the business messages in
- * {@code StandardBusinessDocument.any} have no equals. Then GET /api/messages/in updated every message it listed,
+ * It did: Hibernate saw the sbd column as changed on every read, because parts of a StandardBusinessDocument have no
+ * equals (the business messages in {@code any}, and Scope). Then GET /api/messages/in updated every message it listed,
  * which failed with ObjectOptimisticLockingFailureException when a message was deleted meanwhile, and put back
  * lock_timeout = null when a message was peeked meanwhile.
  */
@@ -75,14 +77,33 @@ class NextMoveInMessageDirtyCheckIT {
             Arguments.of(kvitteringSbd("arkivmelding_kvittering", "urn:no:difi:arkivmelding:xsd::arkivmelding_kvittering",
                 withStatuses(new ArkivmeldingKvitteringMessage().setReceiptType("OK")))),
             Arguments.of(kvitteringSbd("dialogmelding_kvittering", "urn:no:difi:helse:xsd::dialogmelding_kvittering",
-                withStatuses(new DialogmeldingKvitteringMessage().setStatus(DialogmeldingKvitteringStatus.REJECTED)))));
+                withStatuses(new DialogmeldingKvitteringMessage().setStatus(DialogmeldingKvitteringStatus.REJECTED)))),
+            Arguments.of(withScopes(StandardBusinessDocumentTestData.createSbd(new StandardBusinessDocumentTestData.MessageData()
+                .setProcess("urn:no:difi:profile:arkivmelding:planByggOgGeodata:ver1.0")
+                .setStandard("urn:no:difi:arkivmelding:xsd::arkivmelding")
+                .setType("arkivmelding")
+                .setBusinessMessage(new ArkivmeldingMessage().setHoveddokument("scopes.txt"))))));
     }
+
+    private static final int READS = 5;
 
     /**
      * Receipts hold their statuses in a set, and the statuses all have the same hashCode. In a HashSet with this many
      * of them the order is not kept when the set is copied, so the JSON of Hibernate's copy came out in another order.
      */
     private static final int STATUSES = 20;
+
+    /**
+     * Scope has no hashCode of its own, so the order of the scopes in a HashSet varied in each copy.
+     */
+    private static StandardBusinessDocument withScopes(StandardBusinessDocument sbd) {
+        BusinessScope businessScope = sbd.getStandardBusinessDocumentHeader().getBusinessScope();
+        IntStream.range(0, 5).forEach(i -> businessScope.addScope(new Scope()
+            .setType("SenderRef")
+            .setInstanceIdentifier("ref-" + i)
+            .setIdentifier("urn:no:difi:profile:arkivmelding:planByggOgGeodata:ver1.0")));
+        return sbd;
+    }
 
     private static ArkivmeldingKvitteringMessage withStatuses(ArkivmeldingKvitteringMessage message) {
         IntStream.range(0, STATUSES).forEach(i -> message.addMessage(status(i)));
@@ -111,12 +132,15 @@ class NextMoveInMessageDirtyCheckIT {
     void readMessage_isNotDirty(StandardBusinessDocument sbd) {
         repo.save(NextMoveInMessage.of(sbd, ServiceIdentifier.DPO));
 
-        boolean dirty = readWrite().execute(status -> {
-            assertThat(repo.findByMessageId(sbd.getMessageId())).isPresent();
-            return em.unwrap(Session.class).isDirty();
-        });
+        // The order of a HashSet of elements without their own hashCode varies, so one read may not show it
+        IntStream.range(0, READS).forEach(i -> {
+            boolean dirty = readWrite().execute(status -> {
+                assertThat(repo.findByMessageId(sbd.getMessageId())).isPresent();
+                return em.unwrap(Session.class).isDirty();
+            });
 
-        assertThat(dirty).isFalse();
+            assertThat(dirty).as("dirty after read %d", i + 1).isFalse();
+        });
     }
 
     @Test

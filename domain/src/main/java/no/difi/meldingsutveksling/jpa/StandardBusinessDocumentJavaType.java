@@ -11,9 +11,12 @@ import java.util.Objects;
  * Lets Hibernate compare {@link StandardBusinessDocument}s by their JSON, the form they are stored in by
  * {@link StandardBusinessDocumentConverter}.
  * <p>
- * The business messages in {@code StandardBusinessDocument.any} have no equals. With the default comparison
- * (equals) a document read from the database was never equal to Hibernate's copy of it, so every entity holding
- * one was written back on commit of any read-write transaction that loaded it.
+ * Parts of a StandardBusinessDocument have no equals: the business messages in {@code any}, and Scope. With the
+ * default comparison (equals) a document read from the database was never equal to Hibernate's copy of it, so every
+ * entity holding one was written back on commit of any read-write transaction that loaded it.
+ * <p>
+ * Comparing the JSON needs it to come out the same for the copy. The ObjectMapper therefore reads sets as
+ * LinkedHashSet (see JacksonConfig), since the order of a HashSet of such elements differs in each copy.
  */
 public class StandardBusinessDocumentJavaType extends AbstractClassJavaType<StandardBusinessDocument> {
 

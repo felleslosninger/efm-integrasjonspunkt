@@ -27,6 +27,8 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAccessor;
 import java.time.temporal.TemporalQueries;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
 import static no.difi.meldingsutveksling.DateTimeUtil.DEFAULT_ZONE_ID;
 
@@ -42,6 +44,12 @@ public class JacksonConfig {
                     .addDeserializer(OffsetDateTime.class, new IsoDateTimeDeserializer(clock)))
                 .addModule(new SimpleModule("NextMovePageModule")
                     .addSerializer(new PageSerializer()))
+                // Sets keep the order they are read in, so JSON comes out the same after a round trip. Hibernate
+                // compares the sbd column by its JSON (StandardBusinessDocumentJavaType). Elements without their
+                // own hashCode (Scope) or with a constant one (KvitteringStatusMessage) made the order of a
+                // HashSet differ in each copy, so the message was always seen as changed
+                .addModule(new SimpleModule("OrderedSetModule")
+                    .addAbstractTypeMapping(Set.class, LinkedHashSet.class))
                 .changeDefaultPropertyInclusion(incl -> incl.withValueInclusion(JsonInclude.Include.NON_NULL))
                 // Jackson 3 auto-detects multi-arg constructors via parameter names, which
                 // bypasses no-arg constructors that set default values (e.g. ServiceRecord,
