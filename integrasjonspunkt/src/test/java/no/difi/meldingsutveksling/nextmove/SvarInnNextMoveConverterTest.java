@@ -481,6 +481,8 @@ class SvarInnNextMoveConverterTest {
         target.convert(svarInnPackage, reject);
 
         assertEquals("2019-03-25T12:38:23.123+01:00", captureArkivmelding().getTidspunkt().toString());
+    }
+
     /**
      * Proxied as Spring proxies the bean, and called without a transaction, as when the promise has no transaction
      * template. A transaction that failed to commit after convert had returned would lose the package, and with it the
