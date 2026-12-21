@@ -21,6 +21,10 @@ class SvarUtWebServiceClient implements SvarUtClient {
     private final FiksWebServiceStatusMapper fiksStatusMapper;
     private final SvarUtInternalWebServiceClientHolder svarUtClientHolder;
 
+    /**
+     * Krypteringen av dokumentene får ikke {@code reject}, som over REST: en krypteringsfeil gjør at lesingen av
+     * dokumentet feiler, og da feiler sendingen med den, se {@link FiksWebServiceMapper}.
+     */
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
         // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal få status FEIL med en
@@ -30,7 +34,7 @@ class SvarUtWebServiceClient implements SvarUtClient {
                 "No SvarUt account for sender %s: add it under difi.move.fiks.ut.paa-vegne-av (difi.move.fiks.ut.username and password for the own organization)"
                     .formatted(message.getSenderIdentifier())));
         try {
-            SendForsendelseMedId forsendelse = fiksMapper.mapFrom(forsendelsesId, message, cert, reject);
+            SendForsendelseMedId forsendelse = fiksMapper.mapFrom(forsendelsesId, message, cert);
             return client.sendMessage(forsendelse);
         } catch (NextMoveException e) {
             throw new SvarUtServiceException("Couldn't create Forsendelse", e);
