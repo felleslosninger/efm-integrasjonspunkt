@@ -10,6 +10,8 @@ import no.difi.meldingsutveksling.ks.svarut.ws.SvarUtTransportException;
 import no.difi.meldingsutveksling.nextmove.NextMoveRuntimeException;
 import no.ks.svarut.klient.ErrorMessage;
 import no.ks.svarut.klient.SvarUtKlientException;
+import org.eclipse.jetty.client.HttpClient;
+import org.eclipse.jetty.io.EofException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -26,12 +28,20 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
+import java.lang.reflect.UndeclaredThrowableException;
 import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
@@ -81,6 +91,25 @@ class JmsListenerErrorHandlerTest {
         verifyNoInteractions(fallback);
     }
 
+    /**
+     * The exception chain a DPF message gets over REST when SvarUt closes the connection before it answers. The SvarUt
+     * client uses Jetty, and the EOFException here is the one Jetty throws.
+     */
+    @Test
+    void connectionClosedBeforeResponseToJettyClientIsLoggedAsWarningWithoutStackTrace() throws Exception {
+        ExecutionException closedBeforeResponse = jettyRequestToServerThatClosesWithoutAnswering();
+        Throwable listenerFailure = listenerFailure(new UndeclaredThrowableException(closedBeforeResponse,
+                "TransactionCallback threw undeclared checked exception"));
+
+        errorHandler.handleError(listenerFailure);
+
+        assertThat(closedBeforeResponse).cause().isInstanceOf(EOFException.class);
+        assertThat(loggedWarning()).startsWith("java.io.EOFException: ");
+        verify(log).debug(anyString(), eq(listenerFailure));
+        verifyNoMoreInteractions(log);
+        verifyNoInteractions(fallback);
+    }
+
     @Test
     void rootCauseIsIncludedWhenItSaysMoreThanTheTransientException() {
         errorHandler.handleError(listenerFailure(new ResourceAccessException("I/O error on POST request",
@@ -121,6 +150,8 @@ class JmsListenerErrorHandlerTest {
                 // DPF, REST
                 svarUtKlientException(500),
                 svarUtKlientException(429),
+                // DPF, REST: SvarUt closed the connection while the Jetty client was writing the request
+                new UndeclaredThrowableException(new ExecutionException(new EofException(new IOException("Broken pipe")))),
                 // DPF, web service
                 new SvarUtTransportException("Service Unavailable [503]", SERVICE_UNAVAILABLE),
                 new SvarUtTransportException("Gateway Timeout [504]", GATEWAY_TIMEOUT),
@@ -147,6 +178,8 @@ class JmsListenerErrorHandlerTest {
                 new DpiException("400 Bad Request", Blame.CLIENT),
                 dpiException(BAD_REQUEST),
                 new IllegalStateException(new IOException("No such file")),
+                // Not from Jetty, e.g. a truncated file
+                new IllegalStateException(new EOFException("Unexpected end of ZLIB input stream")),
                 new NullPointerException(),
                 // DPO
                 new BrokerApiException("Broker api error: 400 BAD_REQUEST", BAD_REQUEST),
@@ -188,6 +221,43 @@ class JmsListenerErrorHandlerTest {
     private static SvarUtKlientException svarUtKlientException(Integer status) {
         return new SvarUtKlientException(new ErrorMessage(null, status, "Error", null, "/api/v3/forsendelser",
                 null, "SvarUt answered " + status, null, Map.of()));
+    }
+
+    private static ExecutionException jettyRequestToServerThatClosesWithoutAnswering() throws Exception {
+        HttpClient httpClient = new HttpClient();
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (Socket socket = server.accept()) {
+                    readRequestHeaders(socket.getInputStream());
+                } catch (IOException e) {
+                    // The request fails anyway
+                }
+            });
+            httpClient.start();
+            try {
+                httpClient.newRequest("http://%s:%d/".formatted(
+                        InetAddress.getLoopbackAddress().getHostAddress(), server.getLocalPort()))
+                        .timeout(10, TimeUnit.SECONDS)
+                        .send();
+            } catch (ExecutionException e) {
+                return e;
+            }
+            throw new AssertionError("The request did not fail");
+        } finally {
+            httpClient.stop();
+        }
+    }
+
+    private static void readRequestHeaders(InputStream in) throws IOException {
+        int matched = 0;
+        byte[] endOfHeaders = {'\r', '\n', '\r', '\n'};
+        while (matched < endOfHeaders.length) {
+            int b = in.read();
+            if (b == -1) {
+                return;
+            }
+            matched = b == endOfHeaders[matched] ? matched + 1 : (b == '\r' ? 1 : 0);
+        }
     }
 
     private String loggedWarning() {
