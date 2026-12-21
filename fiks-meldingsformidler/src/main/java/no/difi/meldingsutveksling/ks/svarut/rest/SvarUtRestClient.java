@@ -18,6 +18,7 @@ import no.difi.meldingsutveksling.nextmove.NextMoveOutMessage;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.move.common.io.pipe.Reject;
 import no.ks.fiks.svarut.forsendelse.send.model.v3.OrganisasjonForsendelse;
+import no.ks.fiks.svarut.forsendelse.send.model.v3.OrganisasjonForsendelseDokumenterInner;
 import no.ks.svarut.klient.ErrorMessage;
 import no.ks.svarut.klient.SvarUtKlientException;
 import no.ks.svarut.klient.forsendelse.eksternRef.v2.EksternRefKlientV2;
@@ -36,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -63,10 +65,16 @@ public class SvarUtRestClient implements SvarUtClient {
     private final EksternRefKlientV2 eksternRefKlient;
     private final FiksRestStatusMapper fiksStatusMapper;
 
+    /**
+     * Krypteringen av dokumentene får ikke {@code reject}. Feiler krypteringen, feiler lesingen av dokumentet med
+     * feilen som årsak, og da feiler sendingen med den. Feil som bare kommer av at et dokument ble lukket før
+     * slutten, ble ellers avvist mens sendingen pågikk: etter at SvarUt hadde tatt imot forsendelsen, så den ble
+     * sendt på nytt, eller før den egentlige feilen, f.eks. at SvarUt avviste forsendelsen.
+     */
     @Override
     public String sendMessage(String forsendelsesId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
         try {
-            return clientContext.withSenderOrg(message.getSenderIdentifier(), account -> send(account.kontoId(), message, cert, reject));
+            return clientContext.withSenderOrg(message.getSenderIdentifier(), account -> send(account.kontoId(), message, cert));
         } catch (MissingSvarUtAccountException e) {
             // Et nytt forsøk feiler på samme måte til konfigurasjonen er rettet, så meldingen skal få status FEIL
             // med en gang i stedet for å bli forsøkt sendt på nytt i opptil difi.move.queue.maximum-retry-hours.
@@ -74,19 +82,26 @@ public class SvarUtRestClient implements SvarUtClient {
         }
     }
 
-    private String send(UUID kontoId, NextMoveOutMessage message, X509Certificate cert, Reject reject) {
+    private String send(UUID kontoId, NextMoveOutMessage message, X509Certificate cert) {
         Map<@NonNull String, InputStream> dokumentnavnToData = new HashMap<>();
         // Før mappingen, slik at arkivmeldingen også logges når mappingen feiler
         logArkivmelding(message);
 
         try {
-            for (BusinessMessageFile file : message.getFiles()) {
-                dokumentnavnToData.put(file.getFilename(),
-                    fiksMapper.getEncryptedDocument(message.getMessageId(), file, cert, reject).getInputStream());
-            }
-
             OrganisasjonForsendelse forsendelse = fiksMapper.getOrganisasjonForsendelse(message);
             logForsendelse(message, forsendelse);
+
+            // Bare filene som sendes, krypteres. En fil som ikke sendes, f.eks. arkivmelding.xml, ville ellers blitt
+            // kryptert uten å bli lest, og lukket før slutten.
+            Set<String> dokumentnavn = forsendelse.getDokumenter().stream()
+                .map(OrganisasjonForsendelseDokumenterInner::getFilnavn)
+                .collect(Collectors.toSet());
+            for (BusinessMessageFile file : message.getFiles()) {
+                if (dokumentnavn.contains(file.getFilename())) {
+                    dokumentnavnToData.put(file.getFilename(), fiksMapper.getEncryptedDocument(message.getMessageId(),
+                        file, cert, t -> logEncryptionFailure(message, file, t)).getInputStream());
+                }
+            }
 
             UUID id = sendKlient.sendTilOrganisasjon(kontoId, forsendelse, dokumentnavnToData);
             return id.toString();
@@ -112,6 +127,11 @@ public class SvarUtRestClient implements SvarUtClient {
                 }
             }
         }
+    }
+
+    private static void logEncryptionFailure(NextMoveOutMessage message, BusinessMessageFile file, Throwable t) {
+        // Sendingen feiler selv med feilen hvis dokumentet ble lest. Ellers kommer den av at dokumentet ble lukket.
+        log.debug("Encryption of {} for messageId={} stopped", file.getFilename(), message.getMessageId(), t);
     }
 
     private void logForsendelse(NextMoveOutMessage message, OrganisasjonForsendelse forsendelse) {

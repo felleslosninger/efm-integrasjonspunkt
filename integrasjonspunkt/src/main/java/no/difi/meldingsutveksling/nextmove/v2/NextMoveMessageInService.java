@@ -44,7 +44,7 @@ public class NextMoveMessageInService {
     private final ResponseStatusSender responseStatusSender;
     private final Clock clock;
 
-    @Transactional
+    @Transactional(readOnly = true)
     public Page<StandardBusinessDocument> findMessages(
         NextMoveInMessageQueryInput input, Pageable pageable) {
         return messageRepo.find(input, pageable);

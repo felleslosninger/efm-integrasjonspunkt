@@ -55,7 +55,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -214,8 +216,13 @@ class FiksRestMapper {
             .orElseThrow(() -> new NextMoveException("No attachement \"%s\" found".formatted(ARKIVMELDING_FILE)));
     }
 
-    private List<OrganisasjonForsendelseDokumenterInner> mapArkivmeldingDokumenter(NextMoveOutMessage message, List<Dokumentbeskrivelse> docs) {
-        return docs.stream()
+    /**
+     * Viser arkivmeldingen til samme fil fra flere dokumentobjekt, sendes filen bare én gang. SvarUt-klienten slår opp
+     * innholdet per filnavn, så et duplikat ville lagt samme InputStream inn som to deler i forsendelsen. Den første
+     * delen leser og lukker streamen, og den andre feiler med "Pipe closed" ved hvert nytt forsøk.
+     */
+    List<OrganisasjonForsendelseDokumenterInner> mapArkivmeldingDokumenter(NextMoveOutMessage message, List<Dokumentbeskrivelse> docs) {
+        List<BusinessMessageFile> referencedFiles = docs.stream()
             .sorted((o1, o2) -> {
                 if (TilknyttetRegistreringSom.HOVEDDOKUMENT.equals(o1.getTilknyttetRegistreringSom())) {
                     return -1;
@@ -226,6 +233,17 @@ class FiksRestMapper {
             })
             .flatMap(p -> p.getDokumentobjekt().stream())
             .map(d -> getBusinessMessageFile(message, d.getReferanseDokumentfil()))
+            .toList();
+
+        // Den første forekomsten beholdes, slik at hoveddokumentet kommer først
+        Map<String, BusinessMessageFile> filesByFilename = new LinkedHashMap<>();
+        for (BusinessMessageFile file : referencedFiles) {
+            if (filesByFilename.putIfAbsent(file.getFilename(), file) != null) {
+                log.info("File '{}' is referenced more than once in arkivmelding for messageId={} - sending it once",
+                    file.getFilename(), message.getMessageId());
+            }
+        }
+        return filesByFilename.values().stream()
             .map(this::getOrganisasjonForsendelseDokumenterInner)
             .toList();
     }
