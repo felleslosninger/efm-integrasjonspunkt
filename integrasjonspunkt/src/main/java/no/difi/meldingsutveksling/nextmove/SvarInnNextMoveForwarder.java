@@ -33,12 +33,13 @@ public class SvarInnNextMoveForwarder implements Consumer<Forsendelse> {
                 try {
                     nextMoveQueue.enqueueIncomingMessage(svarInnPackage.getSbd(), ServiceIdentifier.DPF, svarInnPackage.getAsic());
                 } catch (RuntimeException e) {
-                    // Rejected before the package is closed: closing makes the thread creating the asic fail too, and
+                    // Rejected before the package is closed: closing makes the threads creating the asic fail too, and
                     // the first rejection is the one that is reported
                     reject.reject(e);
                     throw e;
                 } finally {
-                    // Also when enqueueing fails, so the download does not hold its connection to SvarInn
+                    // Also when enqueueing fails, so the download does not hold its connection to SvarInn, and the
+                    // threads creating the asic are not left waiting for the asic to be read
                     svarInnPackage.close();
                 }
                 return null;

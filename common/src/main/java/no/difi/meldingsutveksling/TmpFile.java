@@ -32,9 +32,19 @@ public class TmpFile {
         return tmpFile;
     }
 
+    /**
+     * Creates a temporary file with what [is] holds. If copying it fails, what was copied is deleted.
+     */
     public static TmpFile create(InputStream is) throws IOException {
         TmpFile tmpFile = TmpFile.create();
-        FileUtils.copyInputStreamToFile(is, tmpFile.getFile());
+        try {
+            FileUtils.copyInputStreamToFile(is, tmpFile.getFile());
+        } catch (IOException | RuntimeException | Error e) {
+            if (tmpFile.getFile().exists()) {
+                tmpFile.delete();
+            }
+            throw e;
+        }
         return tmpFile;
     }
 

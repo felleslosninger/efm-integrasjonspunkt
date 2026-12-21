@@ -7,6 +7,7 @@ import no.difi.meldingsutveksling.dpi.client.Blame;
 import no.difi.meldingsutveksling.dpi.client.DpiException;
 import no.difi.meldingsutveksling.ks.svarut.ws.SvarUtTransportException;
 import no.ks.svarut.klient.SvarUtKlientException;
+import org.eclipse.jetty.io.EofException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.web.client.ResourceAccessException;
@@ -14,6 +15,7 @@ import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
 
+import java.io.EOFException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
@@ -86,6 +88,12 @@ public class TransientErrors {
             case SocketTimeoutException e -> true;
             case UnknownHostException e -> true;
             case TimeoutException e -> true;
+            // DPF, REST: SvarUt closed the connection before it answered. The SvarUt client uses Jetty, which reports
+            // this as Jetty's own EofException when it fails while writing the request (e.g. "Broken pipe"), and as
+            // an EOFException from the Jetty client when it fails while reading the response. Other EOFExceptions,
+            // e.g. from reading a truncated file, are not transient.
+            case EofException e -> true;
+            case EOFException e -> thrownByJettyClient(e);
             case WebClientResponseException e -> isTransient(e.getStatusCode());
             case RestClientResponseException e -> isTransient(e.getStatusCode());
             case DpiException e -> e.getBlame() == Blame.SERVER;
@@ -97,6 +105,11 @@ public class TransientErrors {
             case SvarUtTransportException e -> isTransient(e.getStatusCode()); // DPF, web service
             default -> false;
         };
+    }
+
+    private static boolean thrownByJettyClient(Throwable t) {
+        StackTraceElement[] stackTrace = t.getStackTrace();
+        return stackTrace.length > 0 && stackTrace[0].getClassName().startsWith("org.eclipse.jetty.client.");
     }
 
     private static boolean isTransient(HttpStatusCode status) {

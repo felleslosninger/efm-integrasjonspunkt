@@ -30,7 +30,6 @@ import no.difi.move.common.io.pipe.Reject;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.MediaType;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.w3c.dom.DOMException;
 import org.w3c.dom.Element;
@@ -69,12 +68,14 @@ public class SvarInnNextMoveConverter {
     static final String LINE_BREAKING_CHARACTERS = "[\\p{Cc}\\u2028\\u2029]";
 
     /**
+     * Not transactional: it does no database work, and a transaction that failed to end after it had returned would lose
+     * the package, and with it the download and the threads creating the asic, which only closing the package ends.
+     *
      * @throws UnprocessableForsendelseException if a value the sender has given in the forsendelse is invalid, so it would
      * fail the same way every time it is received. Other failures are thrown as they are, so they are retried: also those
      * caused by values Fiks adds to the forsendelse (like mottaker and downloadUrl), by configuration, or by a bug in this
      * application, since reporting the forsendelse as failed to Fiks cannot be undone.
      */
-    @Transactional
     public SvarInnPackage convert(Forsendelse forsendelse, Reject reject) {
         // Created before anything is downloaded, so an unprocessable forsendelse fails before any transient work starts
         Document arkivmeldingFile = getArkivmeldingFile(forsendelse);
