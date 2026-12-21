@@ -1,7 +1,10 @@
 package no.difi.meldingsutveksling.ks.svarut.ws;
 
 import jakarta.activation.DataHandler;
+import jakarta.activation.DataSource;
 import jakarta.xml.bind.JAXBException;
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import no.arkivverket.standarder.noark5.arkivmelding.Arkivmelding;
 import no.arkivverket.standarder.noark5.arkivmelding.Dokumentbeskrivelse;
@@ -28,8 +31,6 @@ import no.difi.meldingsutveksling.nextmove.NextMoveRuntimeException;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryLookup;
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.InfoRecord;
 import no.difi.move.common.dokumentpakking.CreateCMSDocument;
-import no.difi.move.common.io.ResourceDataSource;
-import no.difi.move.common.io.pipe.Reject;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.springframework.core.io.Resource;
 import org.springframework.util.StringUtils;
@@ -38,10 +39,14 @@ import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -74,14 +79,14 @@ class FiksWebServiceMapper {
         this.arkivmeldingUtil = arkivmeldingUtil;
     }
 
-    public SendForsendelseMedId mapFrom(String forsendelsesid, NextMoveOutMessage message, X509Certificate certificate, Reject reject) throws NextMoveException {
+    public SendForsendelseMedId mapFrom(String forsendelsesid, NextMoveOutMessage message, X509Certificate certificate) throws NextMoveException {
         return SendForsendelseMedId.builder()
-            .withForsendelse(getForsendelse(message, certificate, reject))
+            .withForsendelse(getForsendelse(message, certificate))
             .withForsendelsesid(forsendelsesid)
             .build();
     }
 
-    private Forsendelse getForsendelse(NextMoveOutMessage message, X509Certificate certificate, Reject reject) throws NextMoveException {
+    private Forsendelse getForsendelse(NextMoveOutMessage message, X509Certificate certificate) throws NextMoveException {
         Arkivmelding am = getArkivmelding(message);
         Saksmappe saksmappe = arkivmeldingUtil.getSaksmappe(am);
         Journalpost journalpost = arkivmeldingUtil.getJournalpost(am);
@@ -110,7 +115,7 @@ class FiksWebServiceMapper {
             .withMottaker(getMottaker(message))
             .withSvarSendesTil(getSvarSendesTil(message, journalpost))
             .withMetadataFraAvleverendeSystem(metaDataFrom(saksmappe, journalpost))
-            .withDokumenter(mapArkivmeldingDokumenter(message, getDokumentbeskrivelser(journalpost), certificate, reject))
+            .withDokumenter(mapArkivmeldingDokumenter(message, getDokumentbeskrivelser(journalpost), certificate))
             .withKunDigitalLevering(properties.getFiks().getUt().isKunDigitalLevering())
             .build();
     }
@@ -198,8 +203,11 @@ class FiksWebServiceMapper {
             .orElseThrow(() -> new NextMoveException("No attachement \"%s\" found".formatted(ARKIVMELDING_FILE)));
     }
 
-    private List<Dokument> mapArkivmeldingDokumenter(NextMoveOutMessage message, List<Dokumentbeskrivelse> docs, X509Certificate cert, Reject reject) {
-        return docs.stream()
+    /**
+     * Viser arkivmeldingen til samme fil fra flere dokumentobjekt, sendes filen bare én gang, som over REST.
+     */
+    private List<Dokument> mapArkivmeldingDokumenter(NextMoveOutMessage message, List<Dokumentbeskrivelse> docs, X509Certificate cert) {
+        List<BusinessMessageFile> referencedFiles = docs.stream()
             .sorted((o1, o2) -> {
                 if (TilknyttetRegistreringSom.HOVEDDOKUMENT.equals(o1.getTilknyttetRegistreringSom())) {
                     return -1;
@@ -210,7 +218,18 @@ class FiksWebServiceMapper {
             })
             .flatMap(p -> p.getDokumentobjekt().stream())
             .map(d -> getBusinessMessageFile(message, d.getReferanseDokumentfil()))
-            .map(file -> getDocument(message.getMessageId(), file, cert, reject))
+            .toList();
+
+        // Den første forekomsten beholdes, slik at hoveddokumentet kommer først
+        Map<String, BusinessMessageFile> filesByFilename = new LinkedHashMap<>();
+        for (BusinessMessageFile file : referencedFiles) {
+            if (filesByFilename.putIfAbsent(file.getFilename(), file) != null) {
+                log.info("File '{}' is referenced more than once in arkivmelding for messageId={} - sending it once",
+                    file.getFilename(), message.getMessageId());
+            }
+        }
+        return filesByFilename.values().stream()
+            .map(file -> getDocument(message.getMessageId(), file, cert))
             .toList();
     }
 
@@ -222,16 +241,11 @@ class FiksWebServiceMapper {
                 "File '%s' referenced in '%s' not found".formatted(referanseDokumentfil, message.getMessageId())));
     }
 
-    private Dokument getDocument(String messageId, BusinessMessageFile file, X509Certificate cert, Reject reject) {
+    private Dokument getDocument(String messageId, BusinessMessageFile file, X509Certificate cert) {
         Resource document = readDocument(messageId, file);
-        Resource encryptedDocument = createCMSDocument.encrypt(CreateCMSDocument.Input.builder()
-            .resource(document)
-            .certificate(cert)
-            .keyEncryptionScheme(algorithmIdentifierSupplier.get())
-            .build(), reject);
 
         Dokument.Builder<Void> builder = Dokument.builder()
-            .withData(new DataHandler(new ResourceDataSource(encryptedDocument)))
+            .withData(new DataHandler(new EncryptedDocument(messageId, file, document, cert)))
             .withFilnavn(file.getFilename())
             .withMimetype(file.getMimetype());
 
@@ -245,6 +259,53 @@ class FiksWebServiceMapper {
         }
 
         return builder.build();
+    }
+
+    /**
+     * Dokumentet krypteres først når SOAP-klienten leser det, mens forsendelsen skrives. Feiler sendingen før det,
+     * f.eks. fordi SvarUt ikke kan nås, eller feiler mappingen av et senere dokument, er ingen kryptering startet. En
+     * kryptering som var startet uten å bli lest, ble ellers stående og vente på en leser.
+     * <p>
+     * Krypteringen får ikke promisens {@code reject}. Feiler krypteringen, feiler lesingen av dokumentet med feilen som
+     * årsak, og da feiler sendingen med den. En feil som bare kommer av at dokumentet ble lukket før slutten, kan
+     * dermed ikke bli rapportert istedenfor den egentlige feilen.
+     */
+    @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
+    private class EncryptedDocument implements DataSource {
+
+        private final String messageId;
+        private final BusinessMessageFile file;
+        private final Resource document;
+        private final X509Certificate cert;
+
+        @Override
+        public InputStream getInputStream() throws IOException {
+            return createCMSDocument.encrypt(CreateCMSDocument.Input.builder()
+                .resource(document)
+                .certificate(cert)
+                .keyEncryptionScheme(algorithmIdentifierSupplier.get())
+                .build(), this::logEncryptionFailure).getInputStream();
+        }
+
+        private void logEncryptionFailure(Throwable t) {
+            // Sendingen feiler selv med feilen hvis dokumentet ble lest. Ellers kommer den av at dokumentet ble lukket.
+            log.debug("Encryption of {} for messageId={} stopped", file.getFilename(), messageId, t);
+        }
+
+        @Override
+        public OutputStream getOutputStream() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public String getContentType() {
+            return "application/octet-stream";
+        }
+
+        @Override
+        public String getName() {
+            return file.getFilename();
+        }
     }
 
     private Resource readDocument(String messageId, BusinessMessageFile file) {

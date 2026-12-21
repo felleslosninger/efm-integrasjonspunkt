@@ -23,7 +23,9 @@ import no.difi.meldingsutveksling.domain.BusinessMessage;
 import no.difi.meldingsutveksling.domain.PartnerIdentifier;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.jpa.StandardBusinessDocumentConverter;
+import no.difi.meldingsutveksling.jpa.StandardBusinessDocumentJavaType;
 import org.hibernate.annotations.DiscriminatorOptions;
+import org.hibernate.annotations.JavaTypeRegistration;
 import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.OffsetDateTime;
@@ -40,6 +42,7 @@ import java.util.Set;
 @ToString
 @Entity
 @NoArgsConstructor
+@JavaTypeRegistration(javaType = StandardBusinessDocument.class, descriptorClass = StandardBusinessDocumentJavaType.class)
 public abstract class NextMoveMessage extends AbstractEntity<Long> implements MessageInformable {
 
     public NextMoveMessage(String conversationId, String messageId, String processIdentifier, String receiverIdentifier, String senderIdentifier, ServiceIdentifier serviceIdentifier, StandardBusinessDocument sbd) {

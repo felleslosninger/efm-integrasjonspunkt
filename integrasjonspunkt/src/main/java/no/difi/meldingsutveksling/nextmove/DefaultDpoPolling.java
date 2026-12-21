@@ -83,25 +83,37 @@ public class DefaultDpoPolling implements DpoPolling {
                 return;
             }
 
-            StandardBusinessDocument sbd = altinnPackage.getSbd();
-            MDC.put(NextMoveConsts.CORRELATION_ID, sbd.getMessageId());
-            LogstashMarker logstashMarkers = SBDUtil.getMessageInfo(sbd).createLogstashMarkers();
-            Audit.info("Downloaded message with id=%s".formatted(sbd.getMessageId()), logstashMarkers);
-
             try {
-                UUID.fromString(sbd.getMessageId());
-                UUID.fromString(sbd.getConversationId());
-            } catch (IllegalArgumentException e) {
-                log.error("Found invalid UUID in either messageId={} or conversationId={} - discarding message.", sbd.getMessageId(), sbd.getConversationId());
-                altinnDownloadService.confirmDownload(systemUser, request);
-                return;
+                handleAltinnPackage(systemUser, request, altinnPackage, fileTransferId);
+            } finally {
+                // Also when the message is discarded or handling it fails: it is downloaded again at the next poll
+                if (altinnPackage.getTmpFile() != null) {
+                    altinnPackage.getTmpFile().delete();
+                }
             }
-
-            altinnNextMoveMessageHandler.handleAltinnPackage(altinnPackage);
-            altinnDownloadService.confirmDownload(systemUser, request);
-            log.debug(markerFrom("altinn-reference-value", fileTransferId).and(logstashMarkers), "Message confirmed downloaded");
         } catch (Exception e) {
             log.error("Error during Altinn message polling, message altinnId={}", fileTransferId, e);
         }
+    }
+
+    private void handleAltinnPackage(AltinnSystemUser systemUser, DownloadRequest request, AltinnPackage altinnPackage,
+                                     UUID fileTransferId) {
+        StandardBusinessDocument sbd = altinnPackage.getSbd();
+        MDC.put(NextMoveConsts.CORRELATION_ID, sbd.getMessageId());
+        LogstashMarker logstashMarkers = SBDUtil.getMessageInfo(sbd).createLogstashMarkers();
+        Audit.info("Downloaded message with id=%s".formatted(sbd.getMessageId()), logstashMarkers);
+
+        try {
+            UUID.fromString(sbd.getMessageId());
+            UUID.fromString(sbd.getConversationId());
+        } catch (IllegalArgumentException e) {
+            log.error("Found invalid UUID in either messageId={} or conversationId={} - discarding message.", sbd.getMessageId(), sbd.getConversationId());
+            altinnDownloadService.confirmDownload(systemUser, request);
+            return;
+        }
+
+        altinnNextMoveMessageHandler.handleAltinnPackage(altinnPackage);
+        altinnDownloadService.confirmDownload(systemUser, request);
+        log.debug(markerFrom("altinn-reference-value", fileTransferId).and(logstashMarkers), "Message confirmed downloaded");
     }
 }

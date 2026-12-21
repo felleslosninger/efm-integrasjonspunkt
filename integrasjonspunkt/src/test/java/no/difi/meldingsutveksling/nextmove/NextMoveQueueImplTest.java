@@ -10,12 +10,8 @@ import no.difi.meldingsutveksling.domain.sbdh.SBDService;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
 import no.difi.meldingsutveksling.nextmove.v2.NextMoveMessageInRepository;
 import no.difi.meldingsutveksling.receipt.ReceiptStatus;
-import no.difi.move.common.io.pipe.PipeResource;
-import no.difi.move.common.io.pipe.Plumber;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
@@ -23,18 +19,10 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.core.io.InputStreamResource;
 import org.springframework.core.io.Resource;
-import org.springframework.core.task.support.TaskExecutorAdapter;
 import org.springframework.dao.DataAccessResourceFailureException;
 
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -45,17 +33,13 @@ import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
-@Timeout(value = 120, unit = TimeUnit.SECONDS)
 class NextMoveQueueImplTest {
 
     private static final String MESSAGE_ID = "c4b0f4a6-0a3b-4d3c-9f0e-2a1b7c9d8e01";
-    /**
-     * More than a pipe holds (32 KiB), so the thread writing it waits for a reader
-     */
-    private static final int MORE_THAN_A_PIPE_HOLDS = 100 * 1024;
 
     @Mock
     private NextMoveMessageInRepository messageRepo;
@@ -72,12 +56,6 @@ class NextMoveQueueImplTest {
     @Mock
     private MessageChannelRepository messageChannelRepository;
 
-    /**
-     * Runs the thread writing the ASiC, as SvarInn's threads do, with a reject of its own: the caller's
-     */
-    private final ExecutorService asicExecutor = Executors.newCachedThreadPool();
-    private final List<Throwable> rejectedByAsicWriter = new CopyOnWriteArrayList<>();
-
     private NextMoveQueueImpl target;
     private StandardBusinessDocument sbd;
 
@@ -89,11 +67,6 @@ class NextMoveQueueImplTest {
         lenient().when(sbd.getMessageId()).thenReturn(MESSAGE_ID);
         lenient().when(sbd.getType()).thenReturn("arkivmelding");
         lenient().when(sbd.getAny()).thenReturn(new ArkivmeldingMessage());
-    }
-
-    @AfterEach
-    void shutDown() {
-        asicExecutor.shutdownNow();
     }
 
     @Test
@@ -154,14 +127,14 @@ class NextMoveQueueImplTest {
     }
 
     /**
-     * The ASiC may be streamed while it is created, as the encrypted ASiC from Fiks SvarInn is. The thread writing it
-     * waits for a reader when it has written more than the pipe holds, so it must be read to the end also when
-     * enqueueing fails before it is written. It is read to the end and not just closed, since the thread writing it
-     * would then reject "Pipe closed" to the caller's promise before the failure of enqueueing it.
+     * The ASiC is left to the caller when enqueueing fails before it is written. A caller whose ASiC is streamed while it
+     * is created, as the encrypted ASiC from Fiks SvarInn is, must then read it to the end itself, after it has reported
+     * the failure and stopped what the ASiC is created from. Read here, it would be read before that: the rest of it
+     * would be created only to be thrown away, and a failure creating it could be reported before the failure here.
      */
     @ParameterizedTest
     @EnumSource
-    void the_thread_writing_the_asic_is_not_left_waiting_when_enqueueing_fails_before_it_is_written(
+    void enqueueing_fails_before_the_asic_is_written_and_leaves_it_to_the_caller(
         FailureBeforeTheAsicIsWritten failureBeforeTheAsicIsWritten) throws Exception {
         RuntimeException failure = new DataAccessResourceFailureException("Database unavailable");
         switch (failureBeforeTheAsicIsWritten) {
@@ -180,9 +153,9 @@ class NextMoveQueueImplTest {
             case STATUS_WITH_ANOTHER_PAYLOAD -> when(sbd.getType()).thenReturn("status");
             case LOOKING_FOR_DUPLICATE -> when(messageRepo.findByMessageId(MESSAGE_ID)).thenThrow(failure);
         }
+        Resource asic = mock(Resource.class);
 
-        Throwable thrown = catchThrowable(() ->
-            target.enqueueIncomingMessage(sbd, ServiceIdentifier.DPF, streamedAsic(MORE_THAN_A_PIPE_HOLDS, null)));
+        Throwable thrown = catchThrowable(() -> target.enqueueIncomingMessage(sbd, ServiceIdentifier.DPF, asic));
 
         switch (failureBeforeTheAsicIsWritten) {
             case PAYLOAD_OF_UNKNOWN_TYPE -> assertThat(thrown).isInstanceOf(MeldingsUtvekslingRuntimeException.class)
@@ -191,68 +164,8 @@ class NextMoveQueueImplTest {
             default -> assertThat(thrown).isSameAs(failure);
         }
         assertThat(thrown.getSuppressed()).isEmpty();
-        assertThreadWritingTheAsicHasFinished();
-        // Read to the end, not closed: closing would make it reject "Pipe closed" to the caller's promise, which could
-        // then report that and not the failure of enqueueing
-        assertThat(rejectedByAsicWriter).isEmpty();
+        verifyNoInteractions(asic);
         verify(messagePersister, never()).write(anyString(), anyString(), any(Resource.class));
         verify(messageRepo, never()).save(any());
-    }
-
-    @Test
-    void a_failure_reading_the_asic_to_the_end_is_suppressed_by_the_failure_of_enqueueing() throws Exception {
-        RuntimeException failure = new DataAccessResourceFailureException("Database unavailable");
-        when(messageRepo.findByMessageId(MESSAGE_ID)).thenThrow(failure);
-        IOException brokenDownload = new IOException("Download from SvarInn broken");
-
-        Throwable thrown = catchThrowable(() ->
-            target.enqueueIncomingMessage(sbd, ServiceIdentifier.DPF, streamedAsic(MORE_THAN_A_PIPE_HOLDS, brokenDownload)));
-
-        assertThat(thrown).isSameAs(failure);
-        assertThat(thrown.getSuppressed()).singleElement()
-            .isInstanceOf(IOException.class)
-            .satisfies(suppressed -> assertThat(suppressed).hasRootCause(brokenDownload));
-        assertThreadWritingTheAsicHasFinished();
-        // The thread writing it gives its own failure to its own reject
-        assertThat(rejectedByAsicWriter).singleElement()
-            .satisfies(rejected -> assertThat(rejected).hasRootCause(brokenDownload));
-    }
-
-    @Test
-    void a_failure_opening_the_asic_is_suppressed_by_the_failure_of_enqueueing() throws Exception {
-        RuntimeException failure = new DataAccessResourceFailureException("Database unavailable");
-        when(messageRepo.findByMessageId(MESSAGE_ID)).thenThrow(failure);
-        Resource asic = mock(Resource.class);
-        IllegalStateException decryptionFailed = new IllegalStateException("Decryption failed");
-        when(asic.getInputStream()).thenThrow(decryptionFailed);
-
-        Throwable thrown = catchThrowable(() -> target.enqueueIncomingMessage(sbd, ServiceIdentifier.DPO, asic));
-
-        assertThat(thrown).isSameAs(failure);
-        assertThat(thrown.getSuppressed()).containsExactly(decryptionFailed);
-    }
-
-    /**
-     * Written in another thread while it is read, as the encrypted ASiC from SvarInn is
-     */
-    private Resource streamedAsic(int size, IOException failureAtTheEnd) {
-        Plumber asicPlumber = new Plumber(new TaskExecutorAdapter(asicExecutor));
-        return new PipeResource(asicPlumber.pipe("Creating ASiC", inlet -> {
-            try {
-                inlet.write(new byte[size]);
-                if (failureAtTheEnd != null) {
-                    throw failureAtTheEnd;
-                }
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
-        }, rejectedByAsicWriter::add), "ASiC");
-    }
-
-    private void assertThreadWritingTheAsicHasFinished() throws InterruptedException {
-        asicExecutor.shutdown();
-        assertThat(asicExecutor.awaitTermination(10, TimeUnit.SECONDS))
-            .as("The thread writing the ASiC has finished")
-            .isTrue();
     }
 }
