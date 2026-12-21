@@ -235,8 +235,9 @@ class JmsListenerErrorHandlerTest {
             });
             httpClient.start();
             try {
-                httpClient.newRequest("http://%s:%d/".formatted(
-                        InetAddress.getLoopbackAddress().getHostAddress(), server.getLocalPort()))
+                // URI puts an IPv6 loopback address in brackets
+                httpClient.newRequest(new URI("http", null, InetAddress.getLoopbackAddress().getHostAddress(),
+                                server.getLocalPort(), "/", null, null))
                         .timeout(10, TimeUnit.SECONDS)
                         .send();
             } catch (ExecutionException e) {
