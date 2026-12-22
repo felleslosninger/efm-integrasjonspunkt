@@ -15,6 +15,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
 
+import java.time.Clock;
+
 @Slf4j
 @Configuration
 @ConditionalOnProperty(name = "difi.move.fiks.inn.enable", havingValue = "true")
@@ -33,7 +35,7 @@ public class DpfPollingConfig {
     }
 
     @Bean
-    public SvarInnNextMoveConverter svarInnNextMoveConverter(SvarInnService svarInnService, AsicHandler asicHandler, SBDFactory createSBD, IntegrasjonspunktProperties properties, KeystoreHelper keystoreHelper, ArkivmeldingUtil arkivmeldingUtil, UUIDGenerator uuidGenerator) {
-        return new SvarInnNextMoveConverter(svarInnService, asicHandler, createSBD, properties, keystoreHelper, arkivmeldingUtil, uuidGenerator);
+    public SvarInnNextMoveConverter svarInnNextMoveConverter(SvarInnService svarInnService, AsicHandler asicHandler, SBDFactory createSBD, IntegrasjonspunktProperties properties, KeystoreHelper keystoreHelper, ArkivmeldingUtil arkivmeldingUtil, UUIDGenerator uuidGenerator, Clock clock) {
+        return new SvarInnNextMoveConverter(svarInnService, asicHandler, createSBD, properties, keystoreHelper, arkivmeldingUtil, uuidGenerator, clock);
     }
 }
