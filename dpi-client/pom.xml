@@ -24,14 +24,6 @@
             <groupId>no.difi.move-common</groupId>
             <artifactId>dokumentpakking</artifactId>
         </dependency>
-        <!-- Må stå FØR common-spring: den dreg inn MOXy, og JAXB vel den første implementasjonen på classpath.
-             Med MOXy skriv commons-asic ein XAdES-signatur der digesten til SignedProperties ikkje stemmer,
-             så commons-asic 1.2.0 avviser han. Gjeld classpathen til denne modulen og testane hennar. I
-             integrasjonspunkt-jar-en er classpath.idx sortert alfabetisk, og der kjem jaxb-impl/jaxb-runtime før MOXy. -->
-        <dependency>
-            <groupId>org.glassfish.jaxb</groupId>
-            <artifactId>jaxb-runtime</artifactId>
-        </dependency>
         <dependency>
             <groupId>no.difi.meldingsutveksling</groupId>
             <artifactId>common-spring</artifactId>
