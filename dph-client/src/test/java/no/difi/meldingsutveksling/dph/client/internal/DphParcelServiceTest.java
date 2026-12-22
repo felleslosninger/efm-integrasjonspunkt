@@ -27,7 +27,7 @@ class DphParcelServiceTest {
             .initialBufferSize(10)
             .directory(temporaryFileDirectory)
             .build();
-        DphParcelService target = new DphParcelService(null, null, null, null, null, resourceFactory);
+        DphParcelService target = new DphParcelService(null, null, null, null, null, resourceFactory, null, null);
         DataBuffer larger = DefaultDataBufferFactory.sharedInstance.wrap(new byte[1000]);
         Part part = mock(Part.class);
         when(part.content()).thenReturn(Flux.concat(Flux.just(larger), Flux.error(new IllegalStateException("Connection lost"))));
