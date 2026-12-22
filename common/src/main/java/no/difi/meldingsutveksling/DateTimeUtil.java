@@ -13,13 +13,11 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.GregorianCalendar;
-import java.util.TimeZone;
 
 @UtilityClass
 public class DateTimeUtil {
 
-    public static final TimeZone DEFAULT_TIME_ZONE = TimeZone.getTimeZone("Europe/Oslo");
-    public static final ZoneId DEFAULT_ZONE_ID = DEFAULT_TIME_ZONE.toZoneId();
+    public static final ZoneId DEFAULT_ZONE_ID = ZoneId.of("Europe/Oslo");
 
     public static OffsetDateTime toOffsetDateTime(LocalDateTime localDateTime) {
         return OffsetDateTime.ofInstant(localDateTime.atZone(DEFAULT_ZONE_ID).toInstant(), DEFAULT_ZONE_ID);
@@ -76,13 +74,17 @@ public class DateTimeUtil {
         return in != null ? toXMLGregorianCalendar(in.toZonedDateTime()) : null;
     }
 
+    /**
+     * Goes through GregorianCalendar on purpose: it gives exactly three fraction digits, and Oslo's +01:00 before
+     * 1895, where java.time gives the local mean time offset +00:53:28, which XMLGregorianCalendar cannot hold.
+     */
     private static XMLGregorianCalendar toXMLGregorianCalendar(ZonedDateTime in) {
-        return in != null ? toXMLGregorianCalendar(GregorianCalendar.from(in)) : null;
-    }
+        if (in == null) {
+            return null;
+        }
 
-    public static XMLGregorianCalendar toXMLGregorianCalendar(GregorianCalendar gcal) {
         try {
-            return DatatypeFactory.newInstance().newXMLGregorianCalendar(gcal);
+            return DatatypeFactory.newInstance().newXMLGregorianCalendar(GregorianCalendar.from(in));
         } catch (DatatypeConfigurationException e) {
             throw new MeldingsUtvekslingRuntimeException(e);
         }

@@ -38,6 +38,8 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import java.math.BigInteger;
+import java.time.Clock;
+import java.time.OffsetDateTime;
 import java.time.Year;
 import java.util.*;
 import java.util.stream.Stream;
@@ -56,6 +58,7 @@ public class SvarInnNextMoveConverter {
     private final KeystoreHelper keystoreHelper;
     private final ArkivmeldingUtil arkivmeldingUtil;
     private final UUIDGenerator uuidGenerator;
+    private final Clock clock;
 
     private static final String UNKNOWN_KEY_ELEMENT_NAME = "ukjent";
 
@@ -256,7 +259,7 @@ public class SvarInnNextMoveConverter {
 
         String currentYear = hasText(metadata.getJournalaar())
             ? metadata.getJournalaar()
-            : Year.now().toString();
+            : Year.now(clock).toString();
         journalpost.setJournalaar(BigInteger.valueOf(parseLong("journalaar", currentYear)));
 
         String journalsekvensnummer = hasText(metadata.getJournalsekvensnummer())
@@ -277,7 +280,7 @@ public class SvarInnNextMoveConverter {
         if (hasText(metadata.getJournaldato())) {
             journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(parseLong("journaldato", metadata.getJournaldato())));
         } else {
-            journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(new GregorianCalendar(TimeZone.getDefault())));
+            journalpost.setJournaldato(DateTimeUtil.toXMLGregorianCalendar(OffsetDateTime.now(clock)));
         }
 
         if (hasText(metadata.getDokumentetsDato())) {
@@ -313,7 +316,7 @@ public class SvarInnNextMoveConverter {
             .map(dokumentetsDato -> parseLong("dokumentetsDato", dokumentetsDato))
             .map(DateTimeUtil::toXMLGregorianCalendar)
             .map(DateTimeUtil::atStartOfDay)
-            .orElse(DateTimeUtil.toXMLGregorianCalendar(new GregorianCalendar(TimeZone.getDefault()))));
+            .orElse(DateTimeUtil.toXMLGregorianCalendar(OffsetDateTime.now(clock))));
 
         return arkivmelding;
     }

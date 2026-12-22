@@ -5,6 +5,7 @@ import no.arkivverket.standarder.noark5.arkivmelding.Journalpost;
 import no.arkivverket.standarder.noark5.arkivmelding.Saksmappe;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalposttype;
 import no.arkivverket.standarder.noark5.metadatakatalog.Journalstatus;
+import no.difi.meldingsutveksling.DateTimeUtil;
 import no.difi.meldingsutveksling.UUIDGenerator;
 import no.difi.meldingsutveksling.api.AsicHandler;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
@@ -30,7 +31,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.core.io.Resource;
@@ -46,6 +46,8 @@ import org.w3c.dom.Node;
 
 import jakarta.xml.bind.JAXBException;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -83,12 +85,15 @@ class SvarInnNextMoveConverterTest {
 
     private final Reject reject = mock(Reject.class);
 
-    @InjectMocks
+    private final Clock clock = Clock.fixed(Instant.parse("2019-03-25T11:38:23.123456Z"), DateTimeUtil.DEFAULT_ZONE_ID);
+
     private SvarInnNextMoveConverter target;
     private Forsendelse svarInnPackage;
 
     @BeforeEach
     void setUp() throws JAXBException {
+        target = new SvarInnNextMoveConverter(svarInnServiceMock, asicHandlerMock, sbdFactoryMock, propertiesMock,
+            keystoreHelperMock, arkivmeldingUtilMock, uuidGeneratorMock, clock);
         setupValidSvarInnPackage();
         FiksConfig fiksConfig = mockFiksConfig();
         when(propertiesMock.getFiks()).thenReturn(fiksConfig);
@@ -223,9 +228,10 @@ class SvarInnNextMoveConverterTest {
     }
 
     @Test
-    void convert_JournalaarIsNull_ShouldPass() {
+    void convert_JournalaarIsNull_ShouldPass() throws JAXBException {
         svarInnPackage.getMetadataFraAvleverendeSystem().setJournalaar(null);
         assertDoesNotThrow(() -> target.convert(svarInnPackage, reject));
+        assertEquals(2019, captureJournalpost().getJournalaar().intValue());
     }
 
     @Test
@@ -433,6 +439,48 @@ class SvarInnNextMoveConverterTest {
         converted.close();
 
         assertTrue(downloadClosed.get());
+    }
+
+    private Arkivmelding captureArkivmelding() throws JAXBException {
+        ArgumentCaptor<Arkivmelding> captor = ArgumentCaptor.forClass(Arkivmelding.class);
+        verify(arkivmeldingUtilMock).marshalArkivmelding(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void convert_Journaldato_IsInterpretedAsMillis() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournaldato("1220227200");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("1970-01-15T03:57:07.200+01:00", captureJournalpost().getJournaldato().toString());
+    }
+
+    @Test
+    void convert_DokumentetsDato_GivesTidspunktAtStartOfDay() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setDokumentetsDato("1220227200");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("1970-01-15T00:00:00+01:00", captureArkivmelding().getTidspunkt().toString());
+    }
+
+    @Test
+    void convert_BlankJournaldato_IsNow() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setJournaldato(" ");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("2019-03-25T12:38:23.123+01:00", captureJournalpost().getJournaldato().toString());
+    }
+
+    @Test
+    void convert_BlankDokumentetsDato_GivesTidspunktNowNotStartOfDay() throws JAXBException {
+        svarInnPackage.getMetadataFraAvleverendeSystem().setDokumentetsDato("");
+
+        target.convert(svarInnPackage, reject);
+
+        assertEquals("2019-03-25T12:38:23.123+01:00", captureArkivmelding().getTidspunkt().toString());
     }
 
     /**
