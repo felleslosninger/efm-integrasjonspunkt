@@ -5,16 +5,20 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import jakarta.validation.ConstraintViolationException;
-import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
+import jakarta.validation.Validation;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.exceptions.MessageNotFoundException;
 import no.difi.meldingsutveksling.exceptions.MessagePersistException;
 import no.difi.meldingsutveksling.exceptions.MissingPrimaryDocumentException;
 import no.difi.meldingsutveksling.exceptions.NoContentException;
 import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryUnavailableException;
+import no.difi.meldingsutveksling.validation.Asserter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.support.ResourceBundleMessageSource;
 import org.springframework.http.HttpStatus;
@@ -36,7 +40,11 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
+// The log appender is on a shared logger, and a Spring context starting in another test class resets Logback and
+// removes it: so no other test class may run at the same time
+@Isolated
 class IntegrasjonspunktHandlerExceptionResolverTest {
 
     private static final String MESSAGE = "ServiceRegistry is temporarily unavailable. Please try again later.";
@@ -48,7 +56,7 @@ class IntegrasjonspunktHandlerExceptionResolverTest {
     private final IntegrasjonspunktHandlerExceptionResolver resolver = new IntegrasjonspunktHandlerExceptionResolver(messageSource());
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
     // The real messages, so that the tests see what the client and the log get
     private static ResourceBundleMessageSource messageSource() {
@@ -135,12 +143,37 @@ class IntegrasjonspunktHandlerExceptionResolverTest {
     }
 
     @Test
-    void validationErrorIsLoggedWithTheValidationMessage() {
+    void validationErrorIsLoggedWithFieldsAndMessagesButNotTheValidatedObject() {
+        Patient patient = new Patient("12345678901", null);
+        ConstraintViolationException ex = assertThrows(ConstraintViolationException.class,
+                () -> new Asserter(Validation.buildDefaultValidatorFactory().getValidator()).isValid(patient));
+        assertThat(ex.getMessage()).contains("Ola Nordmann");
+
+        resolve(request("POST", "/api/messages/out", null), ex);
+
+        // The messages of the constraints depend on the locale of the JVM
+        assertThat(appender.list).singleElement()
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .asString()
+                .startsWith("Client request POST /api/messages/out rejected with 400 Bad Request: ConstraintViolationException: lastName ")
+                .contains(", nationalIdentityNumber ")
+                .doesNotContain("Ola Nordmann", "12345678901", "Patient");
+    }
+
+    @Test
+    void validationErrorWithoutViolationsIsLoggedWithItsNameOnly() {
         resolve(request("POST", "/api/messages/out", null), new ConstraintViolationException("createMessage.sbd: must not be null", Set.of()));
 
         assertThat(appender.list).singleElement()
                 .extracting(ILoggingEvent::getFormattedMessage)
-                .isEqualTo("Client request POST /api/messages/out rejected with 400 Bad Request: createMessage.sbd: must not be null");
+                .isEqualTo("Client request POST /api/messages/out rejected with 400 Bad Request: ConstraintViolationException");
+    }
+
+    record Patient(@Size(max = 10) String nationalIdentityNumber, @NotNull String lastName) {
+        @Override
+        public String toString() {
+            return "Patient[nationalIdentityNumber=%s, name=Ola Nordmann]".formatted(nationalIdentityNumber);
+        }
     }
 
     @Test

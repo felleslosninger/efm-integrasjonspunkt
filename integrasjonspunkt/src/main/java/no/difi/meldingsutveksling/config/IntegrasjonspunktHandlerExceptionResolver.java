@@ -111,9 +111,10 @@ public class IntegrasjonspunktHandlerExceptionResolver extends DefaultHandlerExc
      * </ul>
      * The path is logged as the pattern it matched (e.g. {@code /api/messages/out/{messageId}}), so that no identifier
      * from the path ends up in the log, apart from the messageId, which is also put in the {@code message_id} field.
-     * The reason is the text sent to the client for the exceptions of the integrasjonspunkt and for validation errors
-     * (constraint violations). For a body that fails {@code @Valid}, the fields and the message of the constraint are
-     * logged, but not the rejected values themselves (a few constraint messages quote the value, e.g. {@code OneOf}).
+     * The reason is the text sent to the client for the exceptions of the integrasjonspunkt. For validation errors
+     * (constraint violations, and a body that fails {@code @Valid}), the fields and the message of the constraint are
+     * logged, but not the rejected values or the object that was validated (a few constraint messages quote the value,
+     * e.g. {@code OneOf}).
      * For other exceptions (from Spring) only the name of the exception is logged in the line, as their messages may
      * contain values from the request. For 5xx the stack trace has the message.
      */
@@ -146,8 +147,9 @@ public class IntegrasjonspunktHandlerExceptionResolver extends DefaultHandlerExc
         String reason;
         if (ex instanceof HttpStatusCodeException exception) {
             reason = getMessage(exception, request);
-        } else if (ex instanceof ConstraintViolationException) {
-            reason = ex.getLocalizedMessage();
+        } else if (ex instanceof ConstraintViolationException exception) {
+            // Not the message: Asserter puts the whole validated object in it, e.g. the patient in a DPH message
+            reason = describe(exception);
         } else if (ex instanceof BindingResult bindingResult) {
             // e.g. MethodArgumentNotValidException: its message has the rejected values, the errors on their own do not
             reason = "%s: %s".formatted(ex.getClass().getSimpleName(), bindingResult.getAllErrors().stream()
@@ -157,6 +159,16 @@ public class IntegrasjonspunktHandlerExceptionResolver extends DefaultHandlerExc
             reason = ex.getClass().getSimpleName();
         }
         return sanitize(reason);
+    }
+
+    private static String describe(ConstraintViolationException ex) {
+        if (ex.getConstraintViolations() == null || ex.getConstraintViolations().isEmpty()) {
+            return ex.getClass().getSimpleName();
+        }
+        return "%s: %s".formatted(ex.getClass().getSimpleName(), ex.getConstraintViolations().stream()
+                .map(violation -> "%s %s".formatted(violation.getPropertyPath(), violation.getMessage()))
+                .sorted()
+                .collect(Collectors.joining(", ")));
     }
 
     private static String describe(ObjectError error) {

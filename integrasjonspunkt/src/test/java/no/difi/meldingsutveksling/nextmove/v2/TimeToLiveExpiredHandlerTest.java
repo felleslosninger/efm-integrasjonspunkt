@@ -4,7 +4,6 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.MessagePersister;
@@ -17,6 +16,7 @@ import no.difi.meldingsutveksling.status.MessageStatusFactory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -34,6 +34,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+// The log appender is on a shared logger, and a Spring context starting in another test class resets Logback and
+// removes it: so no other test class may run at the same time
+@Isolated
 @ExtendWith(MockitoExtension.class)
 class TimeToLiveExpiredHandlerTest {
 
@@ -55,7 +58,7 @@ class TimeToLiveExpiredHandlerTest {
     private MessagePersister messagePersister;
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
     private TimeToLiveExpiredHandler handler;
 

@@ -4,7 +4,6 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.clock.ClockConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktHandlerExceptionResolver;
@@ -19,6 +18,7 @@ import no.difi.meldingsutveksling.oauth2.Oauth2ClientSecurityConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -41,6 +41,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Checks that rejected requests are logged in the running Spring MVC setup, where Spring has resolvers of its own
  * that would otherwise answer some of the exceptions first.
  */
+// The log appender is on a shared logger, and a Spring context starting in another test class resets Logback and
+// removes it: so no other test class may run at the same time
+@Isolated
 @ContextConfiguration(classes = {
         Oauth2ClientSecurityConfig.class,
         ClockConfig.class,
@@ -69,7 +72,7 @@ class RejectedRequestLoggingTest {
     private ArkivmeldingUtil arkivmeldingUtil;
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
+    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
     @BeforeEach
     void attachAppender() {
