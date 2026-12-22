@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.MessagePersister;
+import no.difi.meldingsutveksling.nextmove.ConversationDirection;
 import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.meldingsutveksling.status.ConversationRepository;
@@ -32,6 +33,7 @@ public class TimeToLiveExpiredHandler {
     }
 
     private void setExpired(Conversation conversation) {
+        warnIfNeverSent(conversation);
         conversationService.registerStatus(conversation,
                 messageStatusFactory.getMessageStatus(ReceiptStatus.LEVETID_UTLOPT));
 
@@ -49,5 +51,22 @@ public class TimeToLiveExpiredHandler {
                     inRepository.deleteMessageById(id);
                 }
         );
+    }
+
+    /**
+     * An outgoing message that expires without ever having been sent, was either never sent by the client after it
+     * created it, or sending it from the queue failed until it expired. The status alone does not tell which, and the
+     * client may not be watching the status at all, so say so in the log.
+     */
+    private static void warnIfNeverSent(Conversation conversation) {
+        if (conversation.getDirection() != ConversationDirection.OUTGOING
+                || conversation.findStatus(ReceiptStatus.SENDT) != null) {
+            return;
+        }
+        log.warn(markerFrom(conversation),
+                "Message [id={}, serviceIdentifier={}] expired at {} without having been sent. Either the client never sent it"
+                        + " (POST /api/messages/out/{messageId}) after creating it and uploading its files, or sending it failed"
+                        + " until it expired - see the earlier log lines for the message",
+                conversation.getMessageId(), conversation.getServiceIdentifier(), conversation.getExpiry());
     }
 }

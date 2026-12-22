@@ -9,4 +9,9 @@ public class MessagePersistException extends HttpStatusCodeException {
                 MessagePersistException.class.getName(),
                 filename);
     }
+
+    public MessagePersistException(String filename, Throwable cause) {
+        this(filename);
+        initCause(cause);
+    }
 }
