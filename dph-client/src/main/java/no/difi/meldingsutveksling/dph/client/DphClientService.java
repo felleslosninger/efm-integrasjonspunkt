@@ -58,14 +58,18 @@ public class DphClientService {
      * backed by a temporary file. If the business document cannot be read, the ASiC is closed here.
      *
      * @throws DphException without status code if the response from the adapter cannot be decrypted, verified or
-     *                      deserialized, which is a fault between the integrasjonspunkt and the adapter, not in the
-     *                      message: the adapter writes the business document
+     *                      deserialized, or the business document or ASiC is not signed by DigDir, which is a fault
+     *                      between the integrasjonspunkt and the adapter, not in the message: the adapter writes the
+     *                      business document and creates the ASiC
      */
     public BusinessDocumentResponse receiveBusinessDocument(Iso6523 onBehalfOf, String id) {
         String jweToken = parcelService.signAndEncrypt(KxJson.encode(new GetDocumentInput(id), GetDocumentInput.Companion.serializer()));
         WrappedPackage wrappedPackage = dphClient.receiveBusinessDocument(onBehalfOf, jweToken);
         try {
             JWSObject jws = parcelService.decryptAndVerify(wrappedPackage.forretningsmelding());
+            if (wrappedPackage.encryptedAsic() != null) {
+                parcelService.verifyAsic(wrappedPackage.encryptedAsic());
+            }
             String json = jws.getPayload().toString();
 
             return new BusinessDocumentResponse()
