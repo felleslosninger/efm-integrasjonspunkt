@@ -17,7 +17,9 @@ import no.difi.meldingsutveksling.dph.client.internal.DphClientErrorHandlerImpl;
 import no.difi.meldingsutveksling.dph.client.internal.DphClientImpl;
 import no.difi.meldingsutveksling.dph.client.internal.DphParcelService;
 import no.difi.move.common.cert.KeystoreHelper;
+import no.difi.move.common.dokumentpakking.AsicParser;
 import no.difi.move.common.dokumentpakking.CreateCMSEncryptedAsice;
+import no.difi.move.common.dokumentpakking.DecryptCMSDocument;
 import no.difi.move.common.dokumentpakking.VerifyJWT;
 import no.difi.move.common.dokumentpakking.config.DokumentpakkingAutoConfig;
 import no.difi.move.common.io.InMemoryWithTempFileFallbackResourceFactory;
@@ -168,9 +170,11 @@ public class DphClientConfig {
         KeystoreHelper dphKeystoreHelper,
         CreateCMSEncryptedAsice createCmsEncryptedAsice,
         DigdirBusinessCertificateSupplier digdirBusinessCertificateSupplier,
-        InMemoryWithTempFileFallbackResourceFactory inMemoryWithTempFileFallbackResourceFactory) {
+        InMemoryWithTempFileFallbackResourceFactory inMemoryWithTempFileFallbackResourceFactory,
+        DecryptCMSDocument decryptCMSDocument,
+        AsicParser asicParser) {
         return new DphParcelService(verifyJWT, objectMapper, dphKeystoreHelper, createCmsEncryptedAsice,
-            digdirBusinessCertificateSupplier, inMemoryWithTempFileFallbackResourceFactory);
+            digdirBusinessCertificateSupplier, inMemoryWithTempFileFallbackResourceFactory, decryptCMSDocument, asicParser);
     }
 
     @Bean

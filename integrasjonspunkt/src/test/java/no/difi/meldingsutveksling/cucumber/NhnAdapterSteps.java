@@ -8,9 +8,12 @@ import io.cucumber.java.Before;
 import io.cucumber.java.en.And;
 import io.cucumber.java.en.Then;
 import lombok.RequiredArgsConstructor;
+import no.difi.asic.SignatureMethod;
 import no.difi.meldingsutveksling.ServiceIdentifier;
+import no.difi.meldingsutveksling.config.IntegrasjonspunktProperties;
 import no.difi.meldingsutveksling.domain.NhnIdentifier;
 import no.difi.meldingsutveksling.domain.sbdh.StandardBusinessDocument;
+import no.difi.meldingsutveksling.dph.client.DigdirBusinessCertificateSupplier;
 import no.difi.meldingsutveksling.dph.client.internal.DphParcelService;
 import no.difi.meldingsutveksling.nhn.adapter.model.ContentTypes;
 import no.difi.meldingsutveksling.nhn.adapter.model.IncomingMessage;
@@ -20,9 +23,13 @@ import no.difi.meldingsutveksling.nhn.adapter.model.Notification;
 import no.difi.meldingsutveksling.nhn.adapter.model.NotificationType;
 import no.difi.meldingsutveksling.nhn.adapter.model.serialization.KxJson;
 import no.difi.move.common.cert.KeystoreHelper;
+import no.difi.move.common.config.KeystoreProperties;
 import no.difi.move.common.dokumentpakking.AsicParser;
+import no.difi.move.common.dokumentpakking.CmsAlgorithm;
+import no.difi.move.common.dokumentpakking.CreateCMSEncryptedAsice;
 import no.difi.move.common.dokumentpakking.DecryptCMSDocument;
 import no.difi.move.common.io.ResourceUtils;
+import org.bouncycastle.cms.CMSAlgorithm;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -54,6 +61,9 @@ public class NhnAdapterSteps {
     private final DecryptCMSDocument decryptCMSDocument;
     private final KeystoreHelper keystoreHelper;
     private final AsicParser asicParser;
+    private final CreateCMSEncryptedAsice createCmsEncryptedAsice;
+    private final DigdirBusinessCertificateSupplier digdirBusinessCertificateSupplier;
+    private final IntegrasjonspunktProperties properties;
     private final Holder<Message> messageInHolder;
     private final Holder<Message> messageSentHolder;
 
@@ -82,6 +92,18 @@ public class NhnAdapterSteps {
 
     @And("^the NHN adapter has the message available with id \"([^\"]*)\"$")
     public void theNhnAdapterHasTheMessageAvailableWithId(String nhnMessageId) {
+        theNhnAdapterHasTheMessageAvailable(nhnMessageId, null);
+    }
+
+    /**
+     * As if the ASiC was not created by the adapter: it is signed by another business certificate in the keystore
+     */
+    @And("^the NHN adapter has the message available with id \"([^\"]*)\" and an ASiC signed by \"([^\"]*)\"$")
+    public void theNhnAdapterHasTheMessageAvailableWithIdAndAnAsicSignedBy(String nhnMessageId, String alias) {
+        theNhnAdapterHasTheMessageAvailable(nhnMessageId, alias);
+    }
+
+    private void theNhnAdapterHasTheMessageAvailable(String nhnMessageId, String asicSignerAlias) {
         Message message = messageInHolder.get();
         StandardBusinessDocument sbd = message.getSbd();
         int receiverHerId = sbd.getReceiverIdentifier().cast(NhnIdentifier.class).getHerId();
@@ -125,7 +147,7 @@ public class NhnAdapterSteps {
             .willReturn(aResponse()
                 .withStatus(200)
                 .withHeader(HttpHeaders.CONTENT_TYPE, "multipart/mixed; boundary=" + BOUNDARY)
-                .withBody(createMultipart(message))
+                .withBody(createMultipart(message, asicSignerAlias))
             )
         );
     }
@@ -153,6 +175,21 @@ public class NhnAdapterSteps {
             .withRequestBody(equalToJson("{\"notificationIds\": [\"" + notificationId(nhnMessageId) + "\"]}")));
     }
 
+    @Then("^no DPH message is sent to the NHN adapter$")
+    public void noDphMessageIsSentToTheNhnAdapter() {
+        wireMockServer.verify(0, postRequestedFor(urlEqualTo(MESSAGES_OUT)));
+    }
+
+    @Then("^the NHN adapter message with id \"([^\"]*)\" is not marked as downloaded$")
+    public void theNhnAdapterMessageWithIdIsNotMarkedAsDownloaded(String nhnMessageId) {
+        wireMockServer.verify(0, postRequestedFor(urlPathEqualTo(MESSAGES_IN + "/" + nhnMessageId + "/downloaded")));
+    }
+
+    @Then("^the NHN adapter notification for the message with id \"([^\"]*)\" is not deleted$")
+    public void theNhnAdapterNotificationForTheMessageWithIdIsNotDeleted(String nhnMessageId) {
+        wireMockServer.verify(0, postRequestedFor(urlEqualTo(DELETE_NOTIFICATIONS)));
+    }
+
     private static String notificationId(String nhnMessageId) {
         return "notification-" + nhnMessageId;
     }
@@ -177,7 +214,7 @@ public class NhnAdapterSteps {
         return message;
     }
 
-    private byte[] createMultipart(Message message) {
+    private byte[] createMultipart(Message message, String asicSignerAlias) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
 
         String forretningsmelding = dphParcelService.signAndEncrypt(dphParcelService.toJSON(message.getSbd()));
@@ -185,13 +222,43 @@ public class NhnAdapterSteps {
             ContentTypes.APPLICATION_JOSE, forretningsmelding.getBytes(UTF_8));
 
         if (!message.getAttachments().isEmpty()) {
-            Resource encryptedAsic = dphParcelService.createAndEncryptAsic(message.getAttachments().stream());
+            Resource encryptedAsic = asicSignerAlias == null
+                ? dphParcelService.createAndEncryptAsic(message.getAttachments().stream())
+                : createAndEncryptAsicSignedBy(message, asicSignerAlias);
             writePart(out, MultipartNames.DOKUMENTPAKKE, MultipartFileNames.DOKUMENTPAKKE,
                 ContentTypes.APPLICATION_ASICE, ResourceUtils.toByteArray(encryptedAsic));
         }
 
         out.writeBytes(("--" + BOUNDARY + "--\r\n").getBytes(UTF_8));
         return out.toByteArray();
+    }
+
+    /**
+     * Encrypted to the integrasjonspunkt as the adapter does, but signed with the key of another alias in the DPH
+     * keystore
+     */
+    private Resource createAndEncryptAsicSignedBy(Message message, String alias) {
+        KeystoreProperties dphKeystore = properties.getDph().getKeystore();
+        KeystoreProperties signerKeystore = new KeystoreProperties();
+        signerKeystore.setPath(dphKeystore.getPath());
+        signerKeystore.setType(dphKeystore.getType());
+        signerKeystore.setPassword(dphKeystore.getPassword());
+        signerKeystore.setLockProvider(dphKeystore.getLockProvider());
+        signerKeystore.setAlias(alias);
+        KeystoreHelper signer = new KeystoreHelper(signerKeystore);
+
+        return new ByteArrayResource(ResourceUtils.toByteArray(createCmsEncryptedAsice.createCmsEncryptedAsice(
+            CreateCMSEncryptedAsice.Input.builder()
+                .documents(message.getAttachments().stream())
+                .certificate(digdirBusinessCertificateSupplier.get())
+                .signatureMethod(SignatureMethod.CAdES)
+                .signatureHelper(signer.getSignatureHelper())
+                .keyEncryptionScheme(CmsAlgorithm.RSAES_OAEP)
+                .cmsEncryptionAlgorithm(CMSAlgorithm.AES256_GCM)
+                .build(),
+            // A failure in the thread writing the ASiC also makes reading it fail
+            failure -> {
+            })));
     }
 
     private static void writePart(ByteArrayOutputStream out, String name, String filename, String contentType, byte[] content) {
