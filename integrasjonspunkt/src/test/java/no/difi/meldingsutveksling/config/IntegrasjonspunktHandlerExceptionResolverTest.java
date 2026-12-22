@@ -5,6 +5,7 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import jakarta.validation.ConstraintViolationException;
+import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.domain.MeldingsUtvekslingRuntimeException;
 import no.difi.meldingsutveksling.exceptions.MessageNotFoundException;
 import no.difi.meldingsutveksling.exceptions.MessagePersistException;
@@ -47,7 +48,7 @@ class IntegrasjonspunktHandlerExceptionResolverTest {
     private final IntegrasjonspunktHandlerExceptionResolver resolver = new IntegrasjonspunktHandlerExceptionResolver(messageSource());
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
 
     // The real messages, so that the tests see what the client and the log get
     private static ResourceBundleMessageSource messageSource() {
@@ -263,6 +264,18 @@ class IntegrasjonspunktHandlerExceptionResolverTest {
         assertThat(appender.list).singleElement()
                 .extracting(ILoggingEvent::getFormattedMessage)
                 .isEqualTo("Client request POST /api/capabilities/*********** rejected with 405 Method Not Allowed: HttpRequestMethodNotSupportedException");
+    }
+
+    @Test
+    void percentEncodedNationalIdentityNumberInUnmatchedPathIsMasked() {
+        MockHttpServletRequest request = request("POST", null, null);
+        request.setRequestURI("/api/capabilities/%31%32%33%34%35678%39%30%31/x");
+
+        resolve(request, new HttpRequestMethodNotSupportedException("POST"));
+
+        assertThat(appender.list).singleElement()
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .isEqualTo("Client request POST /api/capabilities/***********/x rejected with 405 Method Not Allowed: HttpRequestMethodNotSupportedException");
     }
 
     @Test

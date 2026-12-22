@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.arkivmelding.ArkivmeldingUtil;
 import no.difi.meldingsutveksling.clock.ClockConfig;
 import no.difi.meldingsutveksling.config.IntegrasjonspunktHandlerExceptionResolver;
@@ -68,7 +69,7 @@ class RejectedRequestLoggingTest {
     private ArkivmeldingUtil arkivmeldingUtil;
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
 
     @BeforeEach
     void attachAppender() {

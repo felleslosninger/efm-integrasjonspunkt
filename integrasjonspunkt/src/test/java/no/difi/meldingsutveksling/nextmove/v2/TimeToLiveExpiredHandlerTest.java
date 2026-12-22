@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.ServiceIdentifier;
 import no.difi.meldingsutveksling.api.ConversationService;
 import no.difi.meldingsutveksling.api.MessagePersister;
@@ -54,7 +55,7 @@ class TimeToLiveExpiredHandlerTest {
     private MessagePersister messagePersister;
 
     private Logger logger;
-    private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    private final ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
 
     private TimeToLiveExpiredHandler handler;
 

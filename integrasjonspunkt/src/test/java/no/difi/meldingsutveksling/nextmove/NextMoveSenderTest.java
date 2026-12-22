@@ -4,6 +4,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import no.difi.meldingsutveksling.logging.CurrentThreadListAppender;
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.altinnv3.dpv.AltinnDPVService;
 import no.difi.meldingsutveksling.altinnv3.dpv.CorrespondenceApiException;
@@ -294,7 +295,7 @@ public class NextMoveSenderTest {
         when(sbdService.isExpired(message.getSbd())).thenReturn(true);
 
         Logger logger = (Logger) LoggerFactory.getLogger(NextMoveSender.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
         appender.start();
         logger.addAppender(appender);
         try {
@@ -322,7 +323,7 @@ public class NextMoveSenderTest {
         when(sbdService.isExpired(message.getSbd())).thenReturn(true);
 
         Logger logger = (Logger) LoggerFactory.getLogger(NextMoveSender.class);
-        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        ListAppender<ILoggingEvent> appender = new CurrentThreadListAppender();
         appender.start();
         logger.addAppender(appender);
         try {

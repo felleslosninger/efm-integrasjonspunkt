@@ -28,6 +28,7 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -176,9 +177,12 @@ public class IntegrasjonspunktHandlerExceptionResolver extends DefaultHandlerExc
             return pattern;
         }
         // No handler matched, e.g. a wrong path or method: then the path itself is what the client needs to fix. It may
-        // still have a national identity number in it, e.g. POST /api/capabilities/{receiverIdentifier}
-        return sanitize(request.getRequestURI()).replaceAll("\\d{11}", "***********");
+        // still have a national identity number in it, e.g. POST /api/capabilities/{receiverIdentifier}. The URI is not
+        // decoded, so the digits may also be percent-encoded (%30-%39).
+        return IDENTITY_NUMBER.matcher(sanitize(request.getRequestURI())).replaceAll("***********");
     }
+
+    private static final Pattern IDENTITY_NUMBER = Pattern.compile("(?:\\d|%3\\d){11}");
 
     private static String statusText(int status) {
         HttpStatus httpStatus = HttpStatus.resolve(status);
