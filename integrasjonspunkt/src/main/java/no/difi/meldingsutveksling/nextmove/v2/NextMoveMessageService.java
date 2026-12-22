@@ -157,7 +157,7 @@ public class NextMoveMessageService {
         try (InputStream inputStream = file.getInputStream()) {
             optionalCryptoMessagePersister.write(message.getMessageId(), identifier, new InputStreamResource(inputStream));
         } catch (IOException e) {
-            throw new MessagePersistException(file.getOriginalFilename());
+            throw new MessagePersistException(file.getOriginalFilename(), e);
         }
 
         return identifier;

@@ -1,5 +1,9 @@
 package no.difi.meldingsutveksling.nextmove;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import no.difi.meldingsutveksling.QueueInterruptException;
 import no.difi.meldingsutveksling.altinnv3.dpv.AltinnDPVService;
 import no.difi.meldingsutveksling.altinnv3.dpv.CorrespondenceApiException;
@@ -14,9 +18,11 @@ import no.difi.meldingsutveksling.receipt.ReceiptStatus;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.meldingsutveksling.status.MessageStatus;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 
 import java.time.OffsetDateTime;
@@ -25,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -37,6 +44,9 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+// The log appender is on a shared logger, and a Spring context starting in another test class resets Logback and
+// removes it: so no other test class may run at the same time
+@Isolated
 @ExtendWith(MockitoExtension.class)
 public class NextMoveSenderTest {
 
@@ -275,6 +285,57 @@ public class NextMoveSenderTest {
     private static NextMoveException missingFile(NextMoveOutMessage message) {
         return new NextMoveException(new IllegalStateException("Promise was rejected",
                 new MessageFileNotFoundException(message.getMessageId(), "file-1")));
+    }
+
+    // Levetiden gikk ut mens meldingen lå i køen uten å bli sendt: den får LEVETID_UTLOPT, og det logges en WARN, siden
+    // fagsystemet ikke nødvendigvis følger med på statusen.
+    @Test
+    public void send_logsWarning_whenMessageExpiredBeforeItWasSent() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DIGITAL_DPV_MESSAGE;
+        Conversation conversation = conversationWithStatuses(ReceiptStatus.OPPRETTET);
+
+        when(conversationService.findConversation(message.getMessageId())).thenReturn(Optional.of(conversation));
+        when(sbdService.isExpired(message.getSbd())).thenReturn(true);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(NextMoveSender.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            newSender().send(message);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        verify(timeToLiveHelper).registerErrorStatusAndMessage(conversation);
+        verifyNoInteractions(strategyFactory);
+        assertThat(appender.list).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            assertThat(event.getFormattedMessage()).startsWith("Message [id=%s, serviceIdentifier=DPV] expired at "
+                    .formatted(message.getMessageId())).contains("without having been sent");
+        });
+    }
+
+    // Levetidsjobben kom først og har allerede logget at meldingen ikke ble sendt: det logges ikke en gang til.
+    @Test
+    public void send_doesNotLogWarningAgain_whenMessageIsAlreadyExpired() throws Exception {
+        NextMoveOutMessage message = StandardBusinessDocumentTestData.DIGITAL_DPV_MESSAGE;
+        Conversation conversation = conversationWithStatuses(ReceiptStatus.OPPRETTET, ReceiptStatus.LEVETID_UTLOPT);
+
+        when(conversationService.findConversation(message.getMessageId())).thenReturn(Optional.of(conversation));
+        when(sbdService.isExpired(message.getSbd())).thenReturn(true);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(NextMoveSender.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            newSender().send(message);
+        } finally {
+            logger.detachAppender(appender);
+        }
+
+        assertThat(appender.list).isEmpty();
     }
 
     private NextMoveSender newSender() {

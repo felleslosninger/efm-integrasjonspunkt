@@ -41,11 +41,20 @@ public class NextMoveSender {
             log.warn(markerFrom(msg), "Message with id={} has already been sent - ignoring duplicate delivery from the queue",
                     msg.getMessageId());
         } else if (sbdService.isExpired(msg.getSbd())) {
-            conversationService.findConversation(msg.getMessageId())
-                    .ifPresent(timeToLiveHelper::registerErrorStatusAndMessage);
+            Optional<Conversation> conversation = conversationService.findConversation(msg.getMessageId());
+            boolean alreadyExpired = conversation.map(c -> c.findStatus(ReceiptStatus.LEVETID_UTLOPT) != null).orElse(false);
+            conversation.ifPresent(timeToLiveHelper::registerErrorStatusAndMessage);
 
             if (SBDUtil.isStatus(msg.getSbd())) {
                 return;
+            }
+            // Same case as TimeToLiveExpiredHandler.warnIfNeverSent, when the queue gets to the message first. When the
+            // TTL task got there first, it has already said so.
+            if (!alreadyExpired) {
+                log.warn(markerFrom(msg), "Message [id={}, serviceIdentifier={}] expired at {} without having been sent."
+                                + " It was queued for sending, but sending it failed or did not happen until it expired"
+                                + " - see the earlier log lines for the message",
+                        msg.getMessageId(), msg.getServiceIdentifier(), msg.getSbd().getExpectedResponseDateTime().orElse(null));
             }
         } else {
             ConversationStrategy strategy = strategyFactory.getStrategy(msg.getServiceIdentifier())
