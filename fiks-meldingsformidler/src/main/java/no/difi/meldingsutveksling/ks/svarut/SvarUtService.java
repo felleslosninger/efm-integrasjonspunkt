@@ -14,6 +14,7 @@ import no.difi.meldingsutveksling.serviceregistry.ServiceRegistryLookupException
 import no.difi.meldingsutveksling.serviceregistry.externalmodel.ServiceRecord;
 import no.difi.meldingsutveksling.status.Conversation;
 import no.difi.move.common.io.pipe.PromiseMaker;
+import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
 
 import java.security.cert.X509Certificate;
@@ -34,6 +35,11 @@ public class SvarUtService {
     private final ServiceRegistryLookup serviceRegistryLookup;
     private final ForsendelseIdRepository forsendelseIdRepository;
 
+    /**
+     * Forsendelse-id-en kan endres av en sending, se {@link #saveOrUpdateForsendelseIdMapping}. Id-en som
+     * {@link #getForsendelseId(Conversation)} har cachet for meldingen, fjernes derfor når sendingen er ferdig.
+     */
+    @CacheEvict(value = CacheConfig.CACHE_FORSENDELSEID, key = "#message.messageId")
     public void send(NextMoveOutMessage message) {
         ServiceRecord serviceRecord;
         try {

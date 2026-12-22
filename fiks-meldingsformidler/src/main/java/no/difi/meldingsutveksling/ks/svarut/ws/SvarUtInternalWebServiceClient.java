@@ -29,6 +29,14 @@ class SvarUtInternalWebServiceClient extends WebServiceGatewaySupport {
 
     public String getForsendelseId(String eksternRef) {
         log.debug("No local forsendelseId mapping for messageId={}, performing lookup..", eksternRef);
+        List<String> forsendelseIds = getForsendelseIds(eksternRef);
+        return forsendelseIds.isEmpty() ? null : forsendelseIds.getFirst();
+    }
+
+    /**
+     * Id-ene til alle forsendelsene i SvarUt med denne eksternref-en.
+     */
+    public List<String> getForsendelseIds(String eksternRef) {
         RetrieveForsendelseIdByEksternRef request = RetrieveForsendelseIdByEksternRef.builder().
             withEksternRef(eksternRef).build();
 
@@ -37,11 +45,7 @@ class SvarUtInternalWebServiceClient extends WebServiceGatewaySupport {
             (JAXBElement<RetrieveForsendelseIdByEksternRefResponse>)
                 getWebServiceTemplate().marshalSendAndReceive(objectFactory.createRetrieveForsendelseIdByEksternRef(request));
         List<String> responseReturn = response.getValue().getReturn();
-        if (responseReturn == null || responseReturn.isEmpty()) {
-            return null;
-        } else {
-            return responseReturn.getFirst();
-        }
+        return responseReturn == null ? List.of() : responseReturn;
     }
 
     public List<StatusResult> getForsendelseStatuser(Set<String> forsendelseIds) {

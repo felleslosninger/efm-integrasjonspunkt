@@ -22,14 +22,19 @@ class SvarUtFaultInterceptor implements SvarUtWebServiceInterceptor {
         String soapFault = formatSoapFault(messageContext.getResponse().getPayloadSource());
         LogstashMarker markers = Markers.append("service_identifier", "DPF")
             .and(Markers.append("soap_fault", soapFault));
+        if (soapFault.contains("Duplikat")) {
+            // Ofte en forsendelse SvarUt tok imot ved et tidligere forsøk, der svaret gikk tapt. SvarUtWebServiceClient
+            // sjekker det, og logger utfallet.
+            log.warn(markers, "SvarUt reports the forsendelsesid as already in use");
+            throw new DuplikatForsendelseException(soapFault);
+        }
         log.error(markers, "Failed to send message");
         isUnrecoverable(soapFault);
         return true; // FIXME refactor this? : Unreachable in practice since isUnrecoverable always throws
     }
 
     private void isUnrecoverable(String soapFault) {
-        if (soapFault.contains("Duplikat") ||
-            soapFault.contains("Forsendelse med samme mottaker") ||
+        if (soapFault.contains("Forsendelse med samme mottaker") ||
             soapFault.contains("Ugyldig innhold") ||
             soapFault.contains("Feil under lesing av") ||
             soapFault.contains("Kan ikke lagre tomt dokument")) {
